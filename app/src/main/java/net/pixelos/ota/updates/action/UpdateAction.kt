@@ -35,7 +35,7 @@ data class UpdateAction(
 )
 
 data class UpdateActions(
-    val primary: UpdateAction,
+    val primary: UpdateAction? = null,
     val secondary: UpdateAction? = null,
     val overflow: List<UpdateAction> = emptyList(),
 )
