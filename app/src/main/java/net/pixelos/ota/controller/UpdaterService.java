@@ -424,12 +424,15 @@ public class UpdaterService extends Service {
                 tryStopSelf();
                 break;
             }
-            case INSTALLATION_FAILED: {
+            case INSTALLATION_FAILED:
+            case NOT_ENOUGH_SPACE: {
                 stopForeground(STOP_FOREGROUND_DETACH);
                 mNotificationBuilder.setStyle(null);
                 mNotificationBuilder.setSmallIcon(android.R.drawable.stat_sys_warning);
                 mNotificationBuilder.setProgress(0, 0, false);
-                String text = getString(R.string.installing_update_error);
+                String text = getString(update.getStatus() == UpdateStatus.NOT_ENOUGH_SPACE
+                        ? R.string.not_enough_space
+                        : R.string.installing_update_error);
                 mNotificationBuilder.setContentText(text);
                 mNotificationBuilder.setTicker(text);
                 mNotificationBuilder.setOngoing(false);
