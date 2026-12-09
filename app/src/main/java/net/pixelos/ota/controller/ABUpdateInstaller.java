@@ -7,6 +7,8 @@ package net.pixelos.ota.controller;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.os.PowerManager;
 import android.os.ServiceSpecificException;
 import android.os.UpdateEngine;
@@ -31,7 +33,9 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -147,12 +151,56 @@ class ABUpdateInstaller {
                 || userPreferenceEnabled;
     }
 
-    private void applyPerformanceMode(boolean userPreferenceEnabled) {
+    private void applyPerformanceMode(boolean enable) {
         try {
-            mUpdateEngine.setPerformanceMode(shouldEnablePerformanceMode(userPreferenceEnabled));
+            mUpdateEngine.setPerformanceMode(enable);
         } catch (Throwable e) {
             Log.w(TAG, "Could not set performance mode", e);
         }
+    }
+
+    private String[] buildPayloadHeaders(String[] baseHeaders, boolean perfMode,
+            boolean streaming) {
+        List<String> headers = new ArrayList<>();
+        Set<String> keys = new HashSet<>();
+        if (baseHeaders != null) {
+            for (String raw : baseHeaders) {
+                if (raw == null) {
+                    continue;
+                }
+                String line = raw.trim();
+                if (line.isEmpty()) {
+                    continue;
+                }
+                int eq = line.indexOf('=');
+                if (eq > 0) {
+                    String key = line.substring(0, eq);
+                    if (keys.add(key)) {
+                        headers.add(line);
+                    }
+                } else {
+                    headers.add(line);
+                }
+            }
+        }
+        if (streaming && !keys.contains("NETWORK_ID")) {
+            ConnectivityManager cm = mContext.getSystemService(ConnectivityManager.class);
+            Network activeNetwork = cm != null ? cm.getActiveNetwork() : null;
+            if (activeNetwork != null) {
+                headers.add("NETWORK_ID="
+                        + Long.toUnsignedString(activeNetwork.getNetworkHandle()));
+                keys.add("NETWORK_ID");
+            }
+        }
+        if (perfMode) {
+            if (!keys.contains("ENABLE_THREADING")) {
+                headers.add("ENABLE_THREADING=1");
+            }
+            if (!keys.contains("BATCHED_WRITES")) {
+                headers.add("BATCHED_WRITES=1");
+            }
+        }
+        return headers.toArray(new String[0]);
     }
 
     @SuppressLint("WakelockTimeout")
@@ -283,10 +331,15 @@ class ABUpdateInstaller {
             }
         }
 
-        applyPerformanceMode(mUserPreferencesRepository.getAbPerfModeBlocking());
+        boolean perfMode = shouldEnablePerformanceMode(
+                mUserPreferencesRepository.getAbPerfModeBlocking());
+        applyPerformanceMode(perfMode);
+
+        String[] headers = buildPayloadHeaders(headerKeyValuePairs, perfMode,
+                !url.startsWith("file://"));
 
         try {
-            mUpdateEngine.applyPayload(url, offset, size, headerKeyValuePairs);
+            mUpdateEngine.applyPayload(url, offset, size, headers);
         } catch (ServiceSpecificException e) {
             if (e.errorCode == 66 /* kUpdateAlreadyInstalled */) {
                 installationDone(true);
@@ -330,7 +383,8 @@ class ABUpdateInstaller {
             return;
         }
 
-        applyPerformanceMode(mUserPreferencesRepository.getAbPerfModeBlocking());
+        applyPerformanceMode(shouldEnablePerformanceMode(
+                mUserPreferencesRepository.getAbPerfModeBlocking()));
         if (!isInstallingUpdateSuspended(mContext)) {
             acquireWakeLock();
         }
