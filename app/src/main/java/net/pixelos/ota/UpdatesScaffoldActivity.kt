@@ -180,8 +180,7 @@ private fun UpdatesScaffoldContent(
     val checkUiState = rememberUpdatesCheckUiState(model.state)
     val isChecking = checkUiState.displayedState is UpdatesCheckState.Checking
     val isPreparing = liveUpdates.any { it.status == UpdateStatus.STARTING }
-    val isBusy = isChecking || isPreparing
-    val isIdleAndEmpty = updateItems.isEmpty() && !isBusy
+    val isIdleAndEmpty = updateItems.isEmpty() && !isChecking
 
     val activeItem = updateItems.firstOrNull { it.progress != null }
         ?: updaterController?.getDisplayUpdateId()?.let { id ->
@@ -211,7 +210,7 @@ private fun UpdatesScaffoldContent(
         },
         supportingTextIsError = checkUiState.displayedState is UpdatesCheckState.NoInternet ||
                 checkUiState.displayedState is UpdatesCheckState.Error,
-        isBusy = isBusy,
+        isBusy = isChecking,
         canCheckForUpdates = model.canCheckForUpdates,
         showDeviceInfo = isIdleAndEmpty,
         lastCheckedTimestamp = if (isIdleAndEmpty) model.lastCheckedTimestamp else 0L,
@@ -219,7 +218,7 @@ private fun UpdatesScaffoldContent(
         onCheckClick = onRefreshClick,
         onLocalUpdateClick = onLocalUpdateClick,
         onPreferencesClick = onPreferencesClick,
-        updateItem = if (isBusy) null else activeItem,
+        updateItem = if (isChecking) null else activeItem,
         changelogState = uiState.changelogState,
         onUpdateAction = { action ->
             val item = activeItem
