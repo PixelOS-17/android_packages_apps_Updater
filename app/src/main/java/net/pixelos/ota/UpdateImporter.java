@@ -9,6 +9,9 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
 import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.FileUtils;
+import android.os.OperationCanceledException;
 import android.os.ParcelFileDescriptor;
 import android.util.Log;
 
@@ -28,11 +31,14 @@ public class UpdateImporter {
     private static final String TAG = "UpdateImporter";
     private static final String MIME_ZIP = "application/zip";
     private static final String FILE_NAME = "localUpdate.zip";
+    private static final String TEMP_PREFIX = "localUpdate-";
+    private static final String TEMP_SUFFIX = ".tmp";
 
     private final Activity activity;
     private final Callbacks callbacks;
 
     private Thread workingThread;
+    private CancellationSignal cancellationSignal;
 
     public UpdateImporter(Activity activity, Callbacks callbacks) {
         this.activity = activity;
@@ -40,6 +46,10 @@ public class UpdateImporter {
     }
 
     public void stopImport() {
+        if (cancellationSignal != null) {
+            cancellationSignal.cancel();
+            cancellationSignal = null;
+        }
         if (workingThread != null && workingThread.isAlive()) {
             workingThread.interrupt();
             workingThread = null;
@@ -61,64 +71,88 @@ public class UpdateImporter {
         return onPicked(data.getData());
     }
 
-    @SuppressWarnings("ResultOfMethodCallIgnored")
     private boolean onPicked(Uri uri) {
+        stopImport();
         callbacks.onImportStarted();
 
+        final CancellationSignal signal = new CancellationSignal();
+        cancellationSignal = signal;
+
         workingThread = new Thread(() -> {
-            File importedFile = null;
-            try {
-                importedFile = importFile(uri);
-                verifyPackage(importedFile);
-
-                final Update update = buildLocalUpdate(importedFile);
-                addUpdate(update);
-                activity.runOnUiThread(() -> callbacks.onImportCompleted(update));
-            } catch (Exception e) {
-                Log.e(TAG, "Failed to import update package", e);
-                // Do not store invalid update
-                if (importedFile != null) {
-                    importedFile.delete();
+            final Update update = importUpdate(uri, signal);
+            activity.runOnUiThread(() -> {
+                if (!signal.isCanceled()) {
+                    callbacks.onImportCompleted(update);
                 }
-
-                activity.runOnUiThread(() -> callbacks.onImportCompleted(null));
-            }
+            });
         });
         workingThread.start();
         return true;
     }
 
+    @SuppressWarnings("ResultOfMethodCallIgnored")
+    private Update importUpdate(Uri uri, CancellationSignal signal) {
+        File importedFile = null;
+        try {
+            importedFile = importFile(uri, signal);
+            verifyPackage(importedFile);
+            signal.throwIfCanceled();
+
+            final File outFile = new File(Utils.getDownloadPath(activity), FILE_NAME);
+            if (!importedFile.renameTo(outFile)) {
+                throw new IOException("Failed to move imported update to " + outFile);
+            }
+            importedFile = outFile;
+
+            final Update update = buildLocalUpdate(outFile);
+            addUpdate(update);
+            return update;
+        } catch (OperationCanceledException e) {
+            Log.d(TAG, "Update import cancelled");
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to import update package", e);
+        }
+        // Do not store invalid update
+        if (importedFile != null) {
+            importedFile.delete();
+        }
+        return null;
+    }
+
     @SuppressLint("SetWorldReadable")
     @SuppressWarnings("ResultOfMethodCallIgnored")
-    private File importFile(Uri uri) throws IOException {
-        final ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
-                .openFileDescriptor(uri, "r");
-        if (parcelDescriptor == null) {
-            throw new IOException("Failed to obtain fileDescriptor");
+    private File importFile(Uri uri, CancellationSignal signal) throws IOException {
+        try (ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
+                .openFileDescriptor(uri, "r")) {
+            if (parcelDescriptor == null) {
+                throw new IOException("Failed to obtain fileDescriptor");
+            }
+
+            final File downloadDir = Utils.getDownloadPath(activity);
+            // An import that was killed midway leaves its copy behind.
+            final File[] leftovers = downloadDir.listFiles(
+                    (dir, name) -> name.startsWith(TEMP_PREFIX) && name.endsWith(TEMP_SUFFIX));
+            if (leftovers != null) {
+                for (File leftover : leftovers) {
+                    leftover.delete();
+                }
+            }
+            final File tempFile = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, downloadDir);
+
+            try (FileInputStream iStream = new FileInputStream(
+                    parcelDescriptor.getFileDescriptor());
+                 FileOutputStream oStream = new FileOutputStream(tempFile)) {
+                FileUtils.copy(iStream, oStream, signal, null, null);
+                oStream.flush();
+            } catch (IOException | RuntimeException e) {
+                tempFile.delete();
+                throw e;
+            }
+
+            tempFile.setReadable(true, false);
+
+            return tempFile;
         }
-
-        final FileInputStream iStream = new FileInputStream(parcelDescriptor
-                .getFileDescriptor());
-        final File downloadDir = Utils.getDownloadPath(activity);
-        final File outFile = new File(downloadDir, FILE_NAME);
-        if (outFile.exists()) {
-            outFile.delete();
-        }
-        final FileOutputStream oStream = new FileOutputStream(outFile);
-
-        int read;
-        final byte[] buffer = new byte[4096];
-        while ((read = iStream.read(buffer)) > 0) {
-            oStream.write(buffer, 0, read);
-        }
-        oStream.flush();
-        oStream.close();
-        iStream.close();
-        parcelDescriptor.close();
-
-        outFile.setReadable(true, false);
-
-        return outFile;
     }
 
     private Update buildLocalUpdate(File file) throws IOException {
