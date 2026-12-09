@@ -14,7 +14,9 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.os.Binder;
 import android.os.Bundle;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.ServiceSpecificException;
 import android.text.format.Formatter;
 import android.util.Log;
@@ -37,6 +39,10 @@ import net.pixelos.ota.util.StringUtil;
 import java.io.IOException;
 import java.time.format.FormatStyle;
 import java.text.NumberFormat;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 public class UpdaterService extends Service {
 
@@ -69,6 +75,9 @@ public class UpdaterService extends Service {
 
     private UpdaterController mUpdaterController;
     private UserPreferencesRepository mUserPreferencesRepository;
+    private final ExecutorService mWorkerExecutor = Executors.newSingleThreadExecutor();
+    private final Handler mMainHandler = new Handler(Looper.getMainLooper());
+    private final AtomicInteger mPendingTasks = new AtomicInteger(0);
 
     @Override
     public void onCreate() {
@@ -133,6 +142,7 @@ public class UpdaterService extends Service {
     @Override
     public void onDestroy() {
         unregisterReceiver(mBroadcastReceiver);
+        mWorkerExecutor.shutdown();
         super.onDestroy();
     }
 
@@ -159,91 +169,125 @@ public class UpdaterService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.d(TAG, "Starting service");
 
-        if (intent == null || intent.getAction() == null) {
+        String action = intent != null ? intent.getAction() : null;
+        if (action == null) {
             if (ABUpdateInstaller.isInstallingUpdate(this)) {
                 // The service is being restarted.
-                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                        mUpdaterController, mUserPreferencesRepository);
-                installer.reconnect();
+                runOnABInstaller(ABUpdateInstaller::reconnect);
             }
-        } else if (ACTION_POST_REBOOT_CLEANUP.equals(intent.getAction())) {
+        } else if (ACTION_POST_REBOOT_CLEANUP.equals(action)) {
             String downloadId = intent.getStringExtra(EXTRA_DOWNLOAD_ID);
-            handlePostRebootCleanup(downloadId);
-            tryStopSelf();
-        } else if (ACTION_DOWNLOAD_CONTROL.equals(intent.getAction())) {
+            runAsync(() -> handlePostRebootCleanup(downloadId));
+        } else if (ACTION_DOWNLOAD_CONTROL.equals(action)) {
             String downloadId = intent.getStringExtra(EXTRA_DOWNLOAD_ID);
-            int action = intent.getIntExtra(EXTRA_DOWNLOAD_CONTROL, -1);
-            if (action == DOWNLOAD_RESUME) {
-                mUpdaterController.resumeDownload(downloadId);
-            } else if (action == DOWNLOAD_PAUSE) {
-                mUpdaterController.pauseDownload(downloadId);
-            } else if (action == DOWNLOAD_CANCEL) {
-                mUpdaterController.cancelDownload(downloadId);
-            } else {
-                Log.e(TAG, "Unknown download action");
-            }
-        } else if (ACTION_INSTALL_UPDATE.equals(intent.getAction())) {
+            int controlAction = intent.getIntExtra(EXTRA_DOWNLOAD_CONTROL, -1);
+            // Wait for the controller, then run on the main thread like calls from the screen.
+            runAsync(() -> mMainHandler.post(
+                    () -> handleDownloadControl(downloadId, controlAction)));
+        } else if (ACTION_INSTALL_UPDATE.equals(action)) {
             String downloadId = intent.getStringExtra(EXTRA_DOWNLOAD_ID);
-            Update update = mUpdaterController.getUpdate(downloadId);
-            if (update == null) {
-                Log.e(TAG, "Update not found: " + downloadId);
-                return START_NOT_STICKY;
-            }
-            if (!InstallUtils.canInstall(update)) {
-                Log.e(TAG, "Update blocked: " + downloadId);
-                return START_NOT_STICKY;
-            }
-            boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
-                    mUserPreferencesRepository.getStreamUpdatesBlocking());
-            if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
-                throw new IllegalArgumentException(update.getDownloadId() + " is not verified");
-            }
-            try {
-                if (canStreamUpdate || new OtaMetadataParser(update.getFile()).isABUpdate()) {
-                    ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                            mUpdaterController, mUserPreferencesRepository);
-                    if (canStreamUpdate) {
-                        installer.installStreaming(downloadId);
-                    } else {
-                        installer.install(downloadId);
-                    }
-                } else {
-                    UpdateInstaller installer = UpdateInstaller.getInstance(this,
-                            mUpdaterController);
-                    installer.install(downloadId);
-                }
-            } catch (IOException | ServiceSpecificException e) {
-                Log.e(TAG, "Could not install update", e);
-                mUpdaterController.markInstallationFailed(downloadId);
-                mUpdaterController.notifyUpdateChange(downloadId);
-            }
-        } else if (ACTION_INSTALL_STOP.equals(intent.getAction())) {
+            runAsync(() -> handleInstallUpdate(downloadId));
+        } else if (ACTION_INSTALL_STOP.equals(action)) {
             if (UpdateInstaller.isInstalling()) {
                 UpdateInstaller installer = UpdateInstaller.getInstance(this,
                         mUpdaterController);
                 installer.cancel();
             } else if (ABUpdateInstaller.isInstallingUpdate(this)) {
-                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                        mUpdaterController, mUserPreferencesRepository);
-                installer.reconnect();
-                installer.cancel();
+                runOnABInstaller(installer -> {
+                    installer.reconnect();
+                    installer.cancel();
+                });
             }
-        } else if (ACTION_INSTALL_SUSPEND.equals(intent.getAction())) {
+        } else if (ACTION_INSTALL_SUSPEND.equals(action)) {
             if (ABUpdateInstaller.isInstallingUpdate(this)) {
-                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                        mUpdaterController, mUserPreferencesRepository);
-                installer.reconnect();
-                installer.suspend();
+                runOnABInstaller(installer -> {
+                    installer.reconnect();
+                    installer.suspend();
+                });
             }
-        } else if (ACTION_INSTALL_RESUME.equals(intent.getAction())) {
+        } else if (ACTION_INSTALL_RESUME.equals(action)) {
             if (ABUpdateInstaller.isInstallingUpdateSuspended(this)) {
-                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
-                        mUpdaterController, mUserPreferencesRepository);
-                installer.reconnect();
-                installer.resume();
+                runOnABInstaller(installer -> {
+                    installer.reconnect();
+                    installer.resume();
+                });
             }
         }
-        return ABUpdateInstaller.isInstallingUpdate(this) ? START_STICKY : START_NOT_STICKY;
+        return ACTION_INSTALL_UPDATE.equals(action) || ABUpdateInstaller.isInstallingUpdate(this)
+                ? START_STICKY : START_NOT_STICKY;
+    }
+
+    private void runAsync(Runnable task) {
+        mPendingTasks.incrementAndGet();
+        mWorkerExecutor.execute(() -> {
+            try {
+                mUpdaterController.awaitInitialized();
+                task.run();
+            } finally {
+                mPendingTasks.decrementAndGet();
+                mMainHandler.post(this::tryStopSelf);
+            }
+        });
+    }
+
+    private void runOnABInstaller(Consumer<ABUpdateInstaller> task) {
+        runAsync(() -> task.accept(ABUpdateInstaller.getInstance(this,
+                mUpdaterController, mUserPreferencesRepository)));
+    }
+
+    private void handleDownloadControl(String downloadId, int controlAction) {
+        if (controlAction == DOWNLOAD_RESUME) {
+            mUpdaterController.resumeDownload(downloadId);
+        } else if (controlAction == DOWNLOAD_PAUSE) {
+            mUpdaterController.pauseDownload(downloadId);
+        } else if (controlAction == DOWNLOAD_CANCEL) {
+            mUpdaterController.cancelDownload(downloadId);
+        } else {
+            Log.e(TAG, "Unknown download action");
+        }
+    }
+
+    private void handleInstallUpdate(String downloadId) {
+        Update update = mUpdaterController.getUpdate(downloadId);
+        if (update == null) {
+            Log.e(TAG, "Update not found: " + downloadId);
+            return;
+        }
+        if (!InstallUtils.canInstall(update)) {
+            Log.e(TAG, "Update blocked: " + downloadId);
+            return;
+        }
+        boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
+                mUserPreferencesRepository.getStreamUpdatesBlocking());
+        if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
+            Log.e(TAG, update.getDownloadId() + " is not verified");
+            mUpdaterController.markInstallationFailed(downloadId);
+            return;
+        }
+        try {
+            if (canStreamUpdate || new OtaMetadataParser(update.getFile()).isABUpdate()) {
+                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
+                        mUpdaterController, mUserPreferencesRepository);
+                if (canStreamUpdate) {
+                    installer.installStreaming(downloadId);
+                } else {
+                    installer.install(downloadId);
+                }
+            } else {
+                UpdateInstaller installer = UpdateInstaller.getInstance(this,
+                        mUpdaterController);
+                installer.install(downloadId);
+            }
+        } catch (IOException | ServiceSpecificException | IllegalStateException e) {
+            Log.e(TAG, "Could not install update", e);
+            mUpdaterController.markInstallationFailed(downloadId);
+        } catch (RuntimeException e) {
+            if (!ABUpdateInstaller.isDeadEngine(e)) {
+                throw e;
+            }
+            Log.e(TAG, "update_engine died during install", e);
+            mUpdaterController.markInstallationFailed(downloadId);
+        }
     }
 
     public UpdaterController getUpdaterController() {
@@ -251,7 +295,7 @@ public class UpdaterService extends Service {
     }
 
     private void tryStopSelf() {
-        if (!mHasClients && !mUpdaterController.hasActiveDownloads() &&
+        if (!mHasClients && mPendingTasks.get() == 0 && !mUpdaterController.hasActiveDownloads() &&
                 !mUpdaterController.isInstallingUpdate()) {
             Log.d(TAG, "Service no longer needed, stopping");
             stopSelf();
