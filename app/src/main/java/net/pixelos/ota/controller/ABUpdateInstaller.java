@@ -4,8 +4,10 @@
  */
 package net.pixelos.ota.controller;
 
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.PowerManager;
 import android.os.ServiceSpecificException;
 import android.os.UpdateEngine;
 import android.os.UpdateEngineCallback;
@@ -45,6 +47,7 @@ class ABUpdateInstaller {
     private final UpdaterController mUpdaterController;
     private final UserPreferencesRepository mUserPreferencesRepository;
     private final Context mContext;
+    private final PowerManager.WakeLock mWakeLock;
     private String mDownloadId;
 
     private final UpdateEngine mUpdateEngine;
@@ -109,6 +112,8 @@ class ABUpdateInstaller {
                 installationDone(false);
                 mUpdaterController.markInstallationFailed(mDownloadId);
                 mUpdaterController.notifyUpdateChange(mDownloadId);
+            } else {
+                releaseWakeLock();
             }
         }
     };
@@ -150,11 +155,27 @@ class ABUpdateInstaller {
         }
     }
 
+    @SuppressLint("WakelockTimeout")
+    private void acquireWakeLock() {
+        if (!mWakeLock.isHeld()) {
+            mWakeLock.acquire();
+        }
+    }
+
+    private void releaseWakeLock() {
+        if (mWakeLock.isHeld()) {
+            mWakeLock.release();
+        }
+    }
+
     private ABUpdateInstaller(Context context, UpdaterController updaterController,
             UserPreferencesRepository userPreferencesRepository) {
         mUpdaterController = updaterController;
         mUserPreferencesRepository = userPreferencesRepository;
         mContext = context.getApplicationContext();
+        PowerManager powerManager = mContext.getSystemService(PowerManager.class);
+        mWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Updater:ab_install");
+        mWakeLock.setReferenceCounted(false);
         mUpdateEngine = new UpdateEngine();
     }
 
@@ -286,7 +307,7 @@ class ABUpdateInstaller {
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
                 .apply();
-
+        acquireWakeLock();
     }
 
     public void reconnect() {
@@ -310,9 +331,13 @@ class ABUpdateInstaller {
         }
 
         applyPerformanceMode(mUserPreferencesRepository.getAbPerfModeBlocking());
+        if (!isInstallingUpdateSuspended(mContext)) {
+            acquireWakeLock();
+        }
     }
 
     private void installationDone(boolean needsReboot) {
+        releaseWakeLock();
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(Constants.PREF_NEEDS_REBOOT_ID, id)
@@ -353,6 +378,7 @@ class ABUpdateInstaller {
         }
 
         mUpdateEngine.suspend();
+        releaseWakeLock();
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         mUpdaterController.setUpdate(mDownloadId,
@@ -377,6 +403,7 @@ class ABUpdateInstaller {
         }
 
         mUpdateEngine.resume();
+        acquireWakeLock();
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         mUpdaterController.setUpdate(mDownloadId, update.toBuilder()
