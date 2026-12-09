@@ -23,14 +23,20 @@ data class UpdateItemState(
 
     val progress: ProgressState?,
     val actions: UpdateActions,
+    val requiresDownload: Boolean = false,
+    val isStreamingInstall: Boolean = false,
 )
 
 sealed interface ProgressState {
+    val caption: String
+
     data class Determinate(
         val percent: Float,
-        val downloadedSize: String,
-        val eta: String,
+        override val caption: String,
+        val isPaused: Boolean = false,
     ) : ProgressState
 
-    data object Indeterminate : ProgressState
+    data class Indeterminate(
+        override val caption: String,
+    ) : ProgressState
 }
