@@ -23,8 +23,10 @@ enum class UpdateOperationPhase(
     VERIFYING(R.string.list_verifying_update),
     VERIFICATION_FAILED(R.string.verification_failed_notification),
     VERIFIED(R.string.download_completed_notification),
+    PREPARING_INSTALL(R.string.preparing_update_title),
     INSTALLING_RECOVERY(R.string.dialog_prepare_zip_message),
-    INSTALLING(R.string.preparing_ota_first_boot),
+    INSTALLING(R.string.installing_update),
+    INSTALLING_VERIFYING(R.string.list_verifying_update),
     FINALIZING(R.string.finalizing_package),
     INSTALLATION_SUSPENDED(R.string.installation_suspended_notification),
     INSTALLATION_FAILED(R.string.update_failed_notification),
@@ -50,10 +52,18 @@ data class UpdateOperationState(
     val isVerifying: Boolean
         get() = phase == UpdateOperationPhase.VERIFYING
 
+    val isPreparingInstall: Boolean
+        get() = phase == UpdateOperationPhase.PREPARING_INSTALL
+
+    val isInstallingVerifying: Boolean
+        get() = phase == UpdateOperationPhase.INSTALLING_VERIFYING
+
     val isInstalling: Boolean
         get() = when (phase) {
+            UpdateOperationPhase.PREPARING_INSTALL,
             UpdateOperationPhase.INSTALLING_RECOVERY,
             UpdateOperationPhase.INSTALLING,
+            UpdateOperationPhase.INSTALLING_VERIFYING,
             UpdateOperationPhase.FINALIZING,
             UpdateOperationPhase.INSTALLATION_SUSPENDED -> true
 
@@ -88,7 +98,9 @@ data class UpdateOperationState(
                 controller.isInstallingUpdate(downloadId) ->
                     when {
                         !DeviceInfoUtils.isABDevice -> UpdateOperationPhase.INSTALLING_RECOVERY
+                        status == UpdateStatus.STARTING -> UpdateOperationPhase.PREPARING_INSTALL
                         status == UpdateStatus.INSTALLATION_SUSPENDED -> UpdateOperationPhase.INSTALLATION_SUSPENDED
+                        update.isVerifying -> UpdateOperationPhase.INSTALLING_VERIFYING
                         update.isFinalizing -> UpdateOperationPhase.FINALIZING
                         else -> UpdateOperationPhase.INSTALLING
                     }

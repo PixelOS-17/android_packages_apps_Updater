@@ -49,6 +49,7 @@ class ABUpdateInstaller {
     private static final String PREF_INSTALLING_SUSPENDED_AB_ID = "installing_suspended_ab_id";
 
     private static ABUpdateInstaller sInstance = null;
+    private static volatile String sPreparingId = null;
 
     private final UpdaterController mUpdaterController;
     private final UserPreferencesRepository mUserPreferencesRepository;
@@ -63,6 +64,7 @@ class ABUpdateInstaller {
     private volatile boolean mCancelling;
 
     private boolean mFinalizing;
+    private boolean mVerifying;
     private int mProgress;
 
     private final UpdateEngineCallback mUpdateEngineCallback = new UpdateEngineCallback() {
@@ -98,18 +100,12 @@ class ABUpdateInstaller {
                         mUpdaterController.setUpdate(downloadId, update);
                         mUpdaterController.notifyUpdateChange(downloadId);
                     }
-                    if (status == UpdateEngine.UpdateStatusConstants.DOWNLOADING) {
-                        mProgress = Math.round(percent * 100);
-                        mFinalizing = false;
-                    } else if (status == UpdateEngine.UpdateStatusConstants.VERIFYING) {
-                        mProgress = Math.round(percent * 50);
-                        mFinalizing = true;
-                    } else {
-                        mProgress = 50 + Math.round(percent * 50);
-                        mFinalizing = true;
-                    }
+                    mProgress = Math.round(percent * 100);
+                    mVerifying = status == UpdateEngine.UpdateStatusConstants.VERIFYING;
+                    mFinalizing = status == UpdateEngine.UpdateStatusConstants.FINALIZING;
                     update = update.toBuilder()
                             .setInstallProgress(mProgress)
+                            .setVerifying(mVerifying)
                             .setFinalizing(mFinalizing)
                             .build();
                     mUpdaterController.setUpdate(downloadId, update);
@@ -121,6 +117,8 @@ class ABUpdateInstaller {
                     installationDone(true);
                     update = update.toBuilder()
                             .setInstallProgress(0)
+                            .setVerifying(false)
+                            .setFinalizing(false)
                             .setStatus(UpdateStatus.UPDATED_NEED_REBOOT)
                             .build();
                     mUpdaterController.setUpdate(downloadId, update);
@@ -160,15 +158,21 @@ class ABUpdateInstaller {
         }
     };
 
+    static boolean isPreparing() {
+        return sPreparingId != null;
+    }
+
     static synchronized boolean isInstallingUpdate(Context context) {
         SharedPreferences pref = PreferenceManager.getDefaultSharedPreferences(context);
-        return pref.getString(ABUpdateInstaller.PREF_INSTALLING_AB_ID, null) != null ||
+        return sPreparingId != null ||
+                pref.getString(ABUpdateInstaller.PREF_INSTALLING_AB_ID, null) != null ||
                 pref.getString(Constants.PREF_NEEDS_REBOOT_ID, null) != null;
     }
 
     static synchronized boolean isInstallingUpdate(Context context, String downloadId) {
         SharedPreferences pref = PreferenceManager.getDefaultSharedPreferences(context);
-        return downloadId.equals(pref.getString(ABUpdateInstaller.PREF_INSTALLING_AB_ID, null)) ||
+        return TextUtils.equals(sPreparingId, downloadId) ||
+                downloadId.equals(pref.getString(ABUpdateInstaller.PREF_INSTALLING_AB_ID, null)) ||
                 TextUtils.equals(pref.getString(Constants.PREF_NEEDS_REBOOT_ID, null), downloadId);
     }
 
@@ -360,6 +364,26 @@ class ABUpdateInstaller {
         install(file, downloadId);
     }
 
+    private void startPreparing(String downloadId) {
+        sPreparingId = downloadId;
+        Update update = mUpdaterController.getUpdate(downloadId);
+        if (update != null) {
+            mUpdaterController.setUpdate(downloadId, update.toBuilder()
+                    .setStatus(UpdateStatus.STARTING)
+                    .setInstallProgress(0)
+                    .setVerifying(false)
+                    .setFinalizing(false)
+                    .build());
+            mUpdaterController.notifyUpdateChange(downloadId);
+        }
+    }
+
+    private void clearPreparing(String downloadId) {
+        if (TextUtils.equals(sPreparingId, downloadId)) {
+            sPreparingId = null;
+        }
+    }
+
     public void install(File file, String downloadId) {
         if (!file.exists()) {
             Log.e(TAG, "The given update doesn't exist");
@@ -368,32 +392,38 @@ class ABUpdateInstaller {
             return;
         }
 
-        long offset;
-        String[] headerKeyValuePairs;
-        try (ZipFile zipFile = new ZipFile(file)) {
-            offset = Utils.getZipEntryOffset(zipFile, Constants.AB_PAYLOAD_BIN_PATH);
-            ZipEntry payloadPropEntry = zipFile.getEntry(Constants.AB_PAYLOAD_PROPERTIES_PATH);
-            if (payloadPropEntry == null) {
-                throw new IOException("Missing " + Constants.AB_PAYLOAD_PROPERTIES_PATH);
-            }
-            try (InputStream is = zipFile.getInputStream(payloadPropEntry);
-                 InputStreamReader isr = new InputStreamReader(is);
-                 BufferedReader br = new BufferedReader(isr)) {
-                List<String> lines = new ArrayList<>();
-                for (String line; (line = br.readLine()) != null;) {
-                    lines.add(line);
+        startPreparing(downloadId);
+        try {
+            long offset;
+            String[] headerKeyValuePairs;
+            try (ZipFile zipFile = new ZipFile(file)) {
+                offset = Utils.getZipEntryOffset(zipFile, Constants.AB_PAYLOAD_BIN_PATH);
+                ZipEntry payloadPropEntry = zipFile.getEntry(Constants.AB_PAYLOAD_PROPERTIES_PATH);
+                if (payloadPropEntry == null) {
+                    throw new IOException("Missing " + Constants.AB_PAYLOAD_PROPERTIES_PATH);
                 }
-                headerKeyValuePairs = lines.toArray(new String[0]);
+                try (InputStream is = zipFile.getInputStream(payloadPropEntry);
+                     InputStreamReader isr = new InputStreamReader(is);
+                     BufferedReader br = new BufferedReader(isr)) {
+                    List<String> lines = new ArrayList<>();
+                    for (String line; (line = br.readLine()) != null;) {
+                        lines.add(line);
+                    }
+                    headerKeyValuePairs = lines.toArray(new String[0]);
+                }
+            } catch (IOException | IllegalArgumentException e) {
+                Log.e(TAG, "Could not prepare " + file, e);
+                clearPreparing(downloadId);
+                mUpdaterController.markInstallationFailed(downloadId);
+                mUpdaterController.notifyUpdateChange(downloadId);
+                return;
             }
-        } catch (IOException | IllegalArgumentException e) {
-            Log.e(TAG, "Could not prepare " + file, e);
-            mUpdaterController.markInstallationFailed(downloadId);
-            mUpdaterController.notifyUpdateChange(downloadId);
-            return;
-        }
 
-        String zipFileUri = "file://" + file.getAbsolutePath();
-        applyUpdate(zipFileUri, offset, 0, headerKeyValuePairs);
+            String zipFileUri = "file://" + file.getAbsolutePath();
+            applyUpdate(zipFileUri, offset, 0, headerKeyValuePairs);
+        } finally {
+            clearPreparing(downloadId);
+        }
     }
 
     public void installStreaming(String downloadId) {
@@ -407,10 +437,12 @@ class ABUpdateInstaller {
         Update update = mUpdaterController.getUpdate(mDownloadId);
         String downloadUrl = update.getDownloadUrl();
 
+        startPreparing(downloadId);
         try {
             int cleanupResult = cleanupAppliedPayloadWithRetry();
             if (cleanupResult == UpdateEngine.ErrorCodeConstants.DEVICE_CORRUPTED) {
                 Log.e(TAG, "Device is corrupted, cannot apply update");
+                clearPreparing(downloadId);
                 mUpdaterController.markInstallationFailed(downloadId);
                 mUpdaterController.notifyUpdateChange(downloadId);
                 return;
@@ -420,6 +452,7 @@ class ABUpdateInstaller {
                     update.getPayloadPropertiesOffset(),
                     update.getPayloadPropertiesSize());
             if (!preallocateStreamingSpace(update, headerKeyValuePairs)) {
+                clearPreparing(downloadId);
                 mUpdaterController.markInstallationFailed(downloadId);
                 mUpdaterController.notifyUpdateChange(downloadId);
                 return;
@@ -428,6 +461,7 @@ class ABUpdateInstaller {
                     update.getPayloadSize(), headerKeyValuePairs);
         } catch (IOException | ServiceSpecificException | IllegalStateException e) {
             Log.e(TAG, "Could not prepare streaming update", e);
+            clearPreparing(downloadId);
             mUpdaterController.markInstallationFailed(downloadId);
             mUpdaterController.notifyUpdateChange(downloadId);
         } catch (RuntimeException e) {
@@ -436,8 +470,11 @@ class ABUpdateInstaller {
             }
             Log.e(TAG, "update_engine died while preparing streaming update", e);
             resetEngine();
+            clearPreparing(downloadId);
             mUpdaterController.markInstallationFailed(downloadId);
             mUpdaterController.notifyUpdateChange(downloadId);
+        } finally {
+            clearPreparing(downloadId);
         }
     }
 
@@ -512,6 +549,7 @@ class ABUpdateInstaller {
         mCancelling = false;
         if (!bindEngine()) {
             Log.e(TAG, "Could not bind");
+            clearPreparing(mDownloadId);
             mUpdaterController.markInstallationFailed(mDownloadId);
             mUpdaterController.notifyUpdateChange(mDownloadId);
             return;
@@ -728,6 +766,7 @@ class ABUpdateInstaller {
             mUpdaterController.setUpdate(mDownloadId, update.toBuilder()
                     .setStatus(UpdateStatus.INSTALLING)
                     .setInstallProgress(mProgress)
+                    .setVerifying(mVerifying)
                     .setFinalizing(mFinalizing)
                     .build());
             mUpdaterController.notifyUpdateChange(mDownloadId);

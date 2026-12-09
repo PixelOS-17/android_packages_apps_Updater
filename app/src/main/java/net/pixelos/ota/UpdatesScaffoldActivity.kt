@@ -180,7 +180,7 @@ private fun UpdatesScaffoldContent(
     val checkUiState = rememberUpdatesCheckUiState(model.state)
     val isChecking = checkUiState.displayedState is UpdatesCheckState.Checking
     val isPreparing = liveUpdates.any { it.status == UpdateStatus.STARTING }
-    val isBusy = isChecking || isPreparing
+    val isBusy = isChecking
     val isIdleAndEmpty = updateItems.isEmpty() && !isBusy
 
     val activeItem = updateItems.firstOrNull { it.progress != null }
