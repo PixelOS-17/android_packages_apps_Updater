@@ -35,6 +35,8 @@ class UpdatesViewModel(
         val lastCheckedTimestamp: Long = 0L,
         val hasUpdateCheckFailed: Boolean = false,
         val changelogState: ChangelogState = ChangelogState.Idle,
+        val isImporting: Boolean = false,
+        val importFailed: Boolean = false,
     ) {
         val updatesCheckModel = UpdatesCheckModel(
             state = when {
@@ -59,6 +61,22 @@ class UpdatesViewModel(
     private val networkMonitor = updaterApplication.networkMonitor
     private var changelogJob: Job? = null
 
+    /** Kept here so that an import survives configuration changes. */
+    val updateImporter = UpdateImporter(
+        application,
+        object : UpdateImporter.Callbacks {
+            override fun onImportStarted() {
+                _uiState.update { it.copy(isImporting = true, importFailed = false) }
+            }
+
+            override fun onImportCompleted(update: Update?) {
+                _uiState.update {
+                    it.copy(isImporting = false, importFailed = update == null)
+                }
+            }
+        },
+    )
+
     init {
         viewModelScope.launch {
             appStateRepository.lastCheckedTimestampFlow.collect { ts ->
@@ -82,6 +100,19 @@ class UpdatesViewModel(
                     _uiState.update { it.copy(isOnline = networkState.isOnline) }
                 }
         }
+    }
+
+    override fun onCleared() {
+        updateImporter.stopImport()
+    }
+
+    fun cancelImport() {
+        _uiState.update { it.copy(isImporting = false) }
+        updateImporter.stopImport()
+    }
+
+    fun dismissImportFailure() {
+        _uiState.update { it.copy(importFailed = false) }
     }
 
     fun fetchUpdates() {

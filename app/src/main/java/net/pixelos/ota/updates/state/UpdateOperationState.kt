@@ -5,32 +5,28 @@
 
 package net.pixelos.ota.updates.state
 
-import androidx.annotation.StringRes
-import net.pixelos.ota.R
 import net.pixelos.ota.controller.UpdaterController
 import net.pixelos.ota.data.Update
 import net.pixelos.ota.data.UpdateStatus
 import net.pixelos.ota.deviceinfo.DeviceInfoUtils
 import net.pixelos.ota.util.InstallUtils
 
-enum class UpdateOperationPhase(
-    @param:StringRes val titleRes: Int? = null,
-) {
+enum class UpdateOperationPhase {
     IDLE,
-    DOWNLOADING(R.string.downloading_notification),
-    DOWNLOAD_PAUSED(R.string.download_paused_notification),
-    DOWNLOAD_ERROR(R.string.download_paused_error_notification),
-    VERIFYING(R.string.list_verifying_update),
-    VERIFICATION_FAILED(R.string.verification_failed_notification),
-    VERIFIED(R.string.download_completed_notification),
-    PREPARING_INSTALL(R.string.preparing_update_title),
-    INSTALLING_RECOVERY(R.string.dialog_prepare_zip_message),
-    INSTALLING(R.string.installing_update),
-    INSTALLING_VERIFYING(R.string.list_verifying_update),
-    FINALIZING(R.string.finalizing_package),
-    INSTALLATION_SUSPENDED(R.string.installation_suspended_notification),
-    INSTALLATION_FAILED(R.string.update_failed_notification),
-    WAITING_FOR_REBOOT(R.string.installing_update_finished),
+    DOWNLOADING,
+    DOWNLOAD_PAUSED,
+    DOWNLOAD_ERROR,
+    VERIFYING,
+    VERIFICATION_FAILED,
+    VERIFIED,
+    PREPARING_INSTALL,
+    INSTALLING_RECOVERY,
+    INSTALLING,
+    INSTALLING_VERIFYING,
+    FINALIZING,
+    INSTALLATION_SUSPENDED,
+    INSTALLATION_FAILED,
+    WAITING_FOR_REBOOT,
 }
 
 data class UpdateOperationState(
@@ -76,10 +72,6 @@ data class UpdateOperationState(
     val requiresManualInstall: Boolean
         get() = installBlockedReason == InstallUtils.BlockedReason.VERSION_UNSUPPORTED
 
-    @get:StringRes
-    val titleRes: Int?
-        get() = phase.titleRes
-
     companion object {
         fun from(controller: UpdaterController, update: Update): UpdateOperationState {
             val downloadId = update.downloadId
@@ -92,6 +84,8 @@ data class UpdateOperationState(
                 controller.isVerifyingUpdate(downloadId) -> UpdateOperationPhase.VERIFYING
                 status == UpdateStatus.VERIFICATION_FAILED -> UpdateOperationPhase.VERIFICATION_FAILED
                 status == UpdateStatus.VERIFIED -> UpdateOperationPhase.VERIFIED
+                status == UpdateStatus.INSTALLATION_CANCELLED && update.hasVerifiedPackage() ->
+                    UpdateOperationPhase.VERIFIED
 
                 controller.isWaitingForReboot(downloadId) -> UpdateOperationPhase.WAITING_FOR_REBOOT
 
@@ -111,14 +105,18 @@ data class UpdateOperationState(
 
                 else -> UpdateOperationPhase.IDLE
             }
+            val hasFailedVerifiedPackage = phase == UpdateOperationPhase.INSTALLATION_FAILED &&
+                    update.hasVerifiedPackage()
             val canDelete = phase == UpdateOperationPhase.VERIFIED ||
-                    phase == UpdateOperationPhase.VERIFICATION_FAILED
+                    phase == UpdateOperationPhase.VERIFICATION_FAILED ||
+                    hasFailedVerifiedPackage
             val installBlockedReason = InstallUtils.getBlockedReason(update)
             val isLocal = downloadId == Update.LOCAL_ID
             val isFullyDownloaded = controller.isFullyDownloaded(update)
 
             val canExport = !isLocal && isFullyDownloaded &&
                     (phase == UpdateOperationPhase.VERIFIED ||
+                            hasFailedVerifiedPackage ||
                             phase == UpdateOperationPhase.WAITING_FOR_REBOOT)
 
             return UpdateOperationState(
