@@ -23,6 +23,7 @@ fun MarkdownText(
 ) {
     val context = LocalContext.current
     val markwon = remember(context) { Markwon.create(context) }
+    val spanned = remember(markwon, markdown) { markwon.toMarkdown(markdown) }
     val textColor = MaterialTheme.colorScheme.onSurfaceVariant.toArgb()
     val textSize = MaterialTheme.typography.bodyMedium.fontSize.value
 
@@ -36,7 +37,10 @@ fun MarkdownText(
         update = { textView ->
             textView.setTextColor(textColor)
             textView.textSize = textSize
-            markwon.setMarkdown(textView, markdown)
+            if (textView.tag !== spanned) {
+                textView.tag = spanned
+                markwon.setParsedMarkdown(textView, spanned)
+            }
         },
     )
 }
