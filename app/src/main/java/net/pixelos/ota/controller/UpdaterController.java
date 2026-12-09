@@ -690,6 +690,17 @@ public class UpdaterController {
                 .build());
     }
 
+    void markNotEnoughSpace(String downloadId) {
+        Update update = getUpdate(downloadId);
+        if (update == null) {
+            return;
+        }
+        setUpdate(downloadId, update.toBuilder()
+                .setInstallProgress(0)
+                .setStatus(UpdateStatus.NOT_ENOUGH_SPACE)
+                .build());
+    }
+
     /** Marks a failed incremental so its full package is shown. Returns false for other updates. */
     boolean markIncrementalFailed(String downloadId, UpdateStatus status) {
         if (getFullFallback(downloadId) == null) {

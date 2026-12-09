@@ -239,6 +239,9 @@ private fun getHeadline(
     updates.any { it.status == UpdateStatus.INSTALLATION_FAILED } ->
         stringResource(R.string.installing_update_error)
 
+    updates.any { it.status == UpdateStatus.NOT_ENOUGH_SPACE } ->
+        stringResource(R.string.not_enough_space)
+
     updates.any { it.status == UpdateStatus.INSTALLING } ->
         stringResource(R.string.installing_update_title)
 

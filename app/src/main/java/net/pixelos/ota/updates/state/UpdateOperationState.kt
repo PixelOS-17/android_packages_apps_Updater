@@ -94,7 +94,8 @@ data class UpdateOperationState(
                     }
 
                 status == UpdateStatus.INSTALLATION_SUSPENDED -> UpdateOperationPhase.INSTALLATION_SUSPENDED
-                status == UpdateStatus.INSTALLATION_FAILED -> UpdateOperationPhase.INSTALLATION_FAILED
+                status == UpdateStatus.INSTALLATION_FAILED ||
+                        status == UpdateStatus.NOT_ENOUGH_SPACE -> UpdateOperationPhase.INSTALLATION_FAILED
 
                 else -> UpdateOperationPhase.IDLE
             }
