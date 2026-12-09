@@ -5,7 +5,6 @@
 package net.pixelos.ota;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
@@ -15,7 +14,6 @@ import android.content.ServiceConnection;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.IBinder;
-import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -25,12 +23,12 @@ import androidx.lifecycle.ViewModelProvider;
 import net.pixelos.ota.controller.UpdaterController;
 import net.pixelos.ota.controller.UpdaterService;
 import net.pixelos.ota.data.Update;
-import net.pixelos.ota.util.StringUtil;
+
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
-public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateImporter.Callbacks {
+public class UpdatesActivity extends UpdatesScaffoldActivity {
 
     private UpdaterService mUpdaterService;
     private BroadcastReceiver mBroadcastReceiver;
@@ -50,27 +48,19 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
                 }
             });
 
-    private UpdateImporter mUpdateImporter;
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setupCompose();
 
-        mUpdateImporter = new UpdateImporter(this, this);
+        mViewModel = new ViewModelProvider(this).get(UpdatesViewModel.class);
 
         mBroadcastReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
                 notifyControllerStateChanged();
-                if (UpdaterController.ACTION_UPDATE_STATUS.equals(intent.getAction())) {
-                    String downloadId = intent.getStringExtra(UpdaterController.EXTRA_DOWNLOAD_ID);
-                    handleDownloadStatusChange(downloadId);
-                }
             }
         };
-
-        mViewModel = new ViewModelProvider(this).get(UpdatesViewModel.class);
 
         mViewModel.getUiStateLive().observe(this, state -> {
             if (mUpdaterService != null) {
@@ -96,16 +86,6 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
     }
 
     @Override
-    protected void onPause() {
-        if (getImportDialogVisible()) {
-            setImportDialogVisible(false);
-            mUpdateImporter.stopImport();
-        }
-
-        super.onPause();
-    }
-
-    @Override
     public void onStop() {
         unregisterReceiver(mBroadcastReceiver);
         if (mUpdaterService != null) {
@@ -116,7 +96,7 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
-        if (!mUpdateImporter.onResult(requestCode, resultCode, data)) {
+        if (!mViewModel.getUpdateImporter().onResult(requestCode, resultCode, data)) {
             super.onActivityResult(requestCode, resultCode, data);
         }
     }
@@ -128,34 +108,7 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
 
     @Override
     public void onLocalUpdateClick() {
-        mUpdateImporter.openImportPicker();
-    }
-
-    @Override
-    public void onImportStarted() {
-        setImportDialogVisible(true);
-    }
-
-    @Override
-    public void onImportCompleted(Update update) {
-        setImportDialogVisible(false);
-
-        if (update == null) {
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.local_update_import)
-                    .setMessage(R.string.local_update_import_failure)
-                    .setPositiveButton(android.R.string.ok, null)
-                    .show();
-            return;
-        }
-
-        new AlertDialog.Builder(this)
-                .setTitle(R.string.local_update_import_success_title)
-                .setMessage(getString(
-                        R.string.local_update_import_success_message,
-                        StringUtil.formatBuildDate(this, update.getTimestamp())))
-                .setPositiveButton(android.R.string.ok, null)
-                .show();
+        mViewModel.getUpdateImporter().openImportPicker(this);
     }
 
     private final ServiceConnection mConnection = new ServiceConnection() {
@@ -190,25 +143,6 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
         controller.setUpdatesAvailableOnline(onlineUpdateIds, true);
     }
 
-    private void handleDownloadStatusChange(String downloadId) {
-        if (Update.LOCAL_ID.equals(downloadId)) {
-            return;
-        }
-
-        Update update = mUpdaterService.getUpdaterController().getUpdate(downloadId);
-        switch (update.getStatus()) {
-            case PAUSED_ERROR:
-                showToast(R.string.snack_download_failed, Toast.LENGTH_LONG);
-                break;
-            case VERIFICATION_FAILED:
-                showToast(R.string.snack_download_verification_failed, Toast.LENGTH_LONG);
-                break;
-            case VERIFIED:
-                showToast(R.string.snack_download_verified, Toast.LENGTH_LONG);
-                break;
-        }
-    }
-
     @Override
     public void exportUpdate(Update update) {
         mToBeExported = update;
@@ -227,9 +161,5 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
         intent.putExtra(ExportUpdateService.EXTRA_SOURCE_FILE, mToBeExported.getFile());
         intent.putExtra(ExportUpdateService.EXTRA_DEST_URI, uri);
         startService(intent);
-    }
-
-    public void showToast(int stringId, int duration) {
-        Toast.makeText(this, stringId, duration).show();
     }
 }

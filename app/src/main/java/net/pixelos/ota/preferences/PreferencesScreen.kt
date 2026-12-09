@@ -45,7 +45,7 @@ fun PreferencesScreen() {
         !context.resources.getBoolean(R.bool.config_hideRecoveryUpdate) &&
                 installRecoveryScriptExists()
     }
-    RegularScaffold(title = stringResource(R.string.display_name)) {
+    RegularScaffold(title = stringResource(R.string.menu_preferences)) {
         PreferencesContent(
             repository,
             batteryMonitor,

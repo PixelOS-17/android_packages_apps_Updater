@@ -6,18 +6,15 @@
 package net.pixelos.ota.updates.state
 
 import android.content.Context
-import android.os.Build
 import android.text.format.Formatter
 import androidx.annotation.StringRes
 import net.pixelos.ota.R
 import net.pixelos.ota.controller.UpdaterController
 import net.pixelos.ota.data.Update
 import net.pixelos.ota.data.UpdateStatus
-import net.pixelos.ota.deviceinfo.DeviceInfoUtils
 import net.pixelos.ota.updates.action.UpdateAction
 import net.pixelos.ota.updates.action.UpdateActionType
 import net.pixelos.ota.updates.action.UpdateActions
-import net.pixelos.ota.util.InstallUtils
 import net.pixelos.ota.util.NetworkMonitor.NetworkState
 import net.pixelos.ota.util.StringUtil
 import java.text.NumberFormat
@@ -182,6 +179,11 @@ class UpdateItemStateMapper(
                         enabled = !state.isBusy,
                     )
 
+                    update.hasVerifiedPackage() -> action(
+                        type = UpdateActionType.START_INSTALL,
+                        enabled = !state.isBusy,
+                    )
+
                     canStreamUpdate -> action(
                         type = UpdateActionType.START_INSTALL,
                         enabled = networkState.isOnline && !state.isBusy,
@@ -216,32 +218,13 @@ class UpdateItemStateMapper(
 
         return UpdateItemState(
             downloadId = update.downloadId,
-            isLocal = state.isFullyDownloaded,
             buildDate = StringUtil.formatBuildDate(context, update.timestamp),
-            buildVersion = context.getString(
-                R.string.list_build_version,
-                update.version,
-            ),
-            status = state.titleRes?.let { context.getString(it) } ?: "",
+            buildVersion = if (update.downloadId == Update.LOCAL_ID) {
+                update.name
+            } else {
+                context.getString(R.string.list_build_version, update.version)
+            },
             fileSize = Formatter.formatShortFileSize(context, update.fileSize),
-            androidUpdateInfo = when {
-                update.osSdkLevel > DeviceInfoUtils.sdkLevel ->
-                    context.getString(R.string.list_major_android_upgrade)
-                update.osSdkLevel == DeviceInfoUtils.sdkLevel ->
-                    context.getString(
-                        R.string.header_android_version,
-                        Build.VERSION.RELEASE_OR_PREVIEW_DISPLAY,
-                    )
-                else -> ""
-            },
-            securityUpdate = update.osPatchLevel?.let {
-                StringUtil.formatSecurityPatch(context, it)
-            } ?: "",
-            installNote = when (state.installBlockedReason) {
-                InstallUtils.BlockedReason.DOWNGRADE -> R.string.list_downgrade_blocked
-                InstallUtils.BlockedReason.VERSION_UNSUPPORTED -> R.string.list_major_upgrade_recovery_install
-                InstallUtils.BlockedReason.NONE -> R.string.list_full_install
-            },
             progress = progress,
             actions = actions,
             requiresDownload = requiresDownload,
