@@ -81,26 +81,24 @@ class UpdatesRepository(
         }
 
         withContext(Dispatchers.IO) {
-            // Merge local state into each network update and upsert into the DB.
-            // Room's observeUpdates() Flow will emit automatically if anything changed.
-            networkUpdates.forEach { networkUpdate ->
+            // Merge local state into each network update and sync in one transaction so
+            // Room's observeUpdates() Flow emits once.
+            val toUpsert = networkUpdates.map { networkUpdate ->
                 val local = localUpdates[networkUpdate.downloadId]
-                val update = if (local != null && local.status.persistentStatus > 0) {
+                if (local != null && local.status.persistentStatus > 0) {
                     networkUpdate.copy(status = local.status, file = local.file)
                 } else {
                     networkUpdate
                 }
-                localDataSource.addUpdate(update)
             }
 
             // Delete temp files and DB entries for updates no longer advertised by the server.
-            localUpdates.values.filter {
+            val staleUpdates = localUpdates.values.filter {
                 it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
                         it.downloadUrl != null
-            }.forEach {
-                it.file?.delete()
-                localDataSource.removeUpdate(it.downloadId)
             }
+            staleUpdates.forEach { it.file?.delete() }
+            localDataSource.syncUpdates(toUpsert, staleUpdates.map { it.downloadId })
         }
 
         return System.currentTimeMillis()
@@ -115,13 +113,14 @@ class UpdatesRepository(
 
         val deletePackages = userPreferencesRepository.getAutoDelete()
         withContext(Dispatchers.IO) {
-            localDataSource.getUpdates()
+            val installed = localDataSource.getUpdates()
                 .filter { it.timestamp <= DeviceInfoUtils.buildDateTimestamp }
-                .forEach {
-                    Log.d(TAG, "${it.name} is already installed, removing")
-                    if (deletePackages) it.file?.delete()
-                    localDataSource.removeUpdate(it.downloadId)
-                }
+            if (installed.isEmpty()) return@withContext
+            installed.forEach {
+                Log.d(TAG, "${it.name} is already installed, removing")
+                if (deletePackages) it.file?.delete()
+            }
+            localDataSource.syncUpdates(emptyList(), installed.map { it.downloadId })
         }
     }
 
