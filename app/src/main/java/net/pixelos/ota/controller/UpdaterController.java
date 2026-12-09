@@ -435,6 +435,8 @@ public class UpdaterController {
         DownloadClient downloadClient;
         try {
             downloadClient = new DownloadClient.Builder()
+                    .setHttpClient(((UpdaterApplication) mContext).getHttpClient())
+                    .setContext(mContext)
                     .setUrl(entry.mUpdate.getDownloadUrl())
                     .setDestination(entry.mUpdate.getFile())
                     .setDownloadCallback(getDownloadCallback(downloadId))
@@ -483,6 +485,8 @@ public class UpdaterController {
             DownloadClient downloadClient;
             try {
                 downloadClient = new DownloadClient.Builder()
+                        .setHttpClient(((UpdaterApplication) mContext).getHttpClient())
+                        .setContext(mContext)
                         .setUrl(update.getDownloadUrl())
                         .setDestination(update.getFile())
                         .setDownloadCallback(getDownloadCallback(downloadId))
