@@ -31,6 +31,7 @@ import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -147,12 +148,21 @@ class ABUpdateInstaller {
                 || userPreferenceEnabled;
     }
 
-    private void applyPerformanceMode(boolean userPreferenceEnabled) {
+    private void applyPerformanceMode(boolean enable) {
         try {
-            mUpdateEngine.setPerformanceMode(shouldEnablePerformanceMode(userPreferenceEnabled));
+            mUpdateEngine.setPerformanceMode(enable);
         } catch (Throwable e) {
             Log.w(TAG, "Could not set performance mode", e);
         }
+    }
+
+    private String[] buildPayloadHeaders(String[] payloadProperties, boolean perfMode) {
+        List<String> headers = new ArrayList<>(Arrays.asList(payloadProperties));
+        if (perfMode) {
+            headers.add("ENABLE_THREADING=1");
+            headers.add("BATCHED_WRITES=1");
+        }
+        return headers.toArray(new String[0]);
     }
 
     @SuppressLint("WakelockTimeout")
@@ -283,10 +293,14 @@ class ABUpdateInstaller {
             }
         }
 
-        applyPerformanceMode(mUserPreferencesRepository.getAbPerfModeBlocking());
+        boolean perfMode = shouldEnablePerformanceMode(
+                mUserPreferencesRepository.getAbPerfModeBlocking());
+        applyPerformanceMode(perfMode);
+
+        String[] headers = buildPayloadHeaders(headerKeyValuePairs, perfMode);
 
         try {
-            mUpdateEngine.applyPayload(url, offset, size, headerKeyValuePairs);
+            mUpdateEngine.applyPayload(url, offset, size, headers);
         } catch (ServiceSpecificException e) {
             if (e.errorCode == 66 /* kUpdateAlreadyInstalled */) {
                 installationDone(true);
@@ -330,7 +344,8 @@ class ABUpdateInstaller {
             return;
         }
 
-        applyPerformanceMode(mUserPreferencesRepository.getAbPerfModeBlocking());
+        applyPerformanceMode(shouldEnablePerformanceMode(
+                mUserPreferencesRepository.getAbPerfModeBlocking()));
         if (!isInstallingUpdateSuspended(mContext)) {
             acquireWakeLock();
         }
