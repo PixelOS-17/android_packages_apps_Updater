@@ -270,8 +270,11 @@ public class OkHttpDownloadClient implements DownloadClient {
             String newUrl = redirectResponse.header("Location");
             redirectResponse.close();
 
+            int connectTimeout = !duplicates.isEmpty()
+                    ? DUPLICATE_CONNECT_TIMEOUT_SECONDS
+                    : CONNECT_TIMEOUT_SECONDS;
             OkHttpClient mirrorClient = mClient.newBuilder()
-                    .connectTimeout(DUPLICATE_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    .connectTimeout(connectTimeout, TimeUnit.SECONDS)
                     .followRedirects(true)
                     .build();
 

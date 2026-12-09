@@ -25,6 +25,7 @@ import net.pixelos.ota.download.DownloadClient;
 import net.pixelos.ota.misc.Constants;
 import net.pixelos.ota.misc.Utils;
 import net.pixelos.ota.util.InstallUtils;
+import net.pixelos.ota.util.NetworkMonitor.NetworkState;
 
 import java.io.File;
 import java.io.IOException;
@@ -69,6 +70,7 @@ public class UpdaterController {
 
     private int mActiveDownloads = 0;
     private final Set<String> mVerifyingUpdates = ConcurrentHashMap.newKeySet();
+    private final Set<String> mStreamingFallbackIds = ConcurrentHashMap.newKeySet();
     private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mVerifyExecutor = Executors.newSingleThreadExecutor();
     private final CountDownLatch mInitializedLatch = new CountDownLatch(1);
@@ -482,7 +484,12 @@ public class UpdaterController {
             destination = Utils.appendSequentialNumber(destination);
             Log.d(TAG, "Changing name with " + destination.getName());
         }
-        entry.mUpdate = update.withFile(destination);
+        entry.mUpdate = update.toBuilder()
+                .setFile(destination)
+                .setInstallProgress(0)
+                .setVerifying(false)
+                .setFinalizing(false)
+                .build();
         DownloadClient downloadClient;
         try {
             downloadClient = new DownloadClient.Builder()
@@ -787,6 +794,36 @@ public class UpdaterController {
                 entry.mUpdate = update;
             }
         }
+    }
+
+    public boolean canStreamUpdate(Update update, boolean streamUpdatesEnabled) {
+        return !mStreamingFallbackIds.contains(update.getDownloadId())
+                && InstallUtils.canStreamUpdate(update, streamUpdatesEnabled);
+    }
+
+    synchronized boolean fallbackToFullDownload(String downloadId) {
+        if (isDownloading(downloadId) || isInstallingUpdate()) {
+            return false;
+        }
+        Update update = getUpdate(downloadId);
+        if (update == null || !update.isAvailableOnline() || update.getDownloadUrl() == null
+                || update.hasFullyDownloadedPackage() || getFullFallback(downloadId) != null) {
+            return false;
+        }
+        UpdaterApplication application = (UpdaterApplication) mContext;
+        NetworkState networkState = application.getNetworkMonitor().getCurrentNetworkState();
+        if (!networkState.isOnline()) {
+            return false;
+        }
+        mStreamingFallbackIds.add(downloadId);
+        if (networkState.isMetered() && application.getUserPreferencesRepository()
+                .getMeteredNetworkWarningBlocking()) {
+            // Leave the download to the user, whose tap shows the metered network warning.
+            return false;
+        }
+        Log.w(TAG, "Streaming unavailable for " + downloadId + ", falling back to full download");
+        startDownload(downloadId);
+        return true;
     }
 
     public boolean isDownloading(String downloadId) {
