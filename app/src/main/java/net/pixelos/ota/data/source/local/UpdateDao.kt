@@ -9,6 +9,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -19,8 +20,24 @@ interface UpdateDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insertOrReplace(update: UpdateEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertOrReplaceAll(updates: List<UpdateEntity>)
+
     @Query("DELETE FROM updates WHERE download_id = :downloadId")
     fun delete(downloadId: String)
+
+    @Query("DELETE FROM updates WHERE download_id IN (:downloadIds)")
+    fun deleteByIds(downloadIds: List<String>)
+
+    @Transaction
+    fun syncUpdates(toUpsert: List<UpdateEntity>, toDeleteIds: List<String>) {
+        if (toUpsert.isNotEmpty()) {
+            insertOrReplaceAll(toUpsert)
+        }
+        if (toDeleteIds.isNotEmpty()) {
+            deleteByIds(toDeleteIds)
+        }
+    }
 
     @Query("UPDATE updates SET status = :status WHERE download_id = :downloadId")
     fun changeStatus(downloadId: String, status: Int)
