@@ -41,6 +41,7 @@
 
     <string name="installing_update">Installing system update</string>
     <string name="installing_update_error">Install error</string>
+    <string name="not_enough_space">Not enough free space</string>
     <string name="installing_update_finished">Update pending reboot</string>
     <string name="finalizing_package">Finalizing package installation</string>
     <string name="preparing_ota_first_boot">Preparing for first boot</string>

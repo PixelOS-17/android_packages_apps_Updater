@@ -51,6 +51,9 @@ enum class UpdateStatus(val persistentStatus: Int) {
     VERIFICATION_FAILED(0),
     INSTALLING(2),
     INSTALLATION_FAILED(2),
+
+    /** Not a defect of the package, so unlike [INSTALLATION_FAILED] it can be tried again. */
+    NOT_ENOUGH_SPACE(2),
     INSTALLATION_CANCELLED(2),
     INSTALLATION_SUSPENDED(2);
 
@@ -72,6 +75,7 @@ enum class UpdateStatus(val persistentStatus: Int) {
     fun hasVerifiedPackage(): Boolean = when (this) {
         VERIFIED,
         INSTALLATION_FAILED,
+        NOT_ENOUGH_SPACE,
         INSTALLATION_CANCELLED -> true
 
         else -> false
