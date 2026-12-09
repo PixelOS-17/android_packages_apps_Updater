@@ -155,6 +155,7 @@ class ABUpdateInstaller {
                 }
             } else {
                 releaseWakeLock();
+                ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(false);
             }
         }
     };
@@ -534,6 +535,7 @@ class ABUpdateInstaller {
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
                 .apply();
         acquireWakeLock();
+        ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(true);
 
         try {
             UpdateEngine engine = getEngine();
@@ -590,6 +592,7 @@ class ABUpdateInstaller {
         boolean suspended = isInstallingUpdateSuspended(mContext);
         if (!suspended) {
             acquireWakeLock();
+            ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(true);
         }
 
         mHasSeenActiveStatus = true;
@@ -599,12 +602,14 @@ class ABUpdateInstaller {
             Log.e(TAG, "Could not bind");
             if (!suspended) {
                 releaseWakeLock();
+                ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(false);
             }
         }
     }
 
     private void installationDone(boolean needsReboot) {
         releaseWakeLock();
+        ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(false);
         unbindEngine();
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
@@ -674,9 +679,11 @@ class ABUpdateInstaller {
             Log.w(TAG, "update_engine died during suspend", e);
             resetEngine();
             releaseWakeLock();
+            ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(false);
             return;
         }
         releaseWakeLock();
+        ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(false);
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         if (update != null) {
@@ -716,6 +723,7 @@ class ABUpdateInstaller {
             return;
         }
         acquireWakeLock();
+        ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(true);
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         if (update != null) {
