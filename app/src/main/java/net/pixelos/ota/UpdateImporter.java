@@ -7,6 +7,7 @@ package net.pixelos.ota;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.CancellationSignal;
@@ -34,15 +35,22 @@ public class UpdateImporter {
     private static final String TEMP_PREFIX = "localUpdate-";
     private static final String TEMP_SUFFIX = ".tmp";
 
-    private final Activity activity;
-    private final Callbacks callbacks;
+    private final Context context;
 
+    private Callbacks callbacks;
     private Thread workingThread;
     private CancellationSignal cancellationSignal;
 
-    public UpdateImporter(Activity activity, Callbacks callbacks) {
-        this.activity = activity;
+    public UpdateImporter(Context context) {
+        this.context = context;
+    }
+
+    public void setCallbacks(Callbacks callbacks) {
         this.callbacks = callbacks;
+    }
+
+    public boolean isImporting() {
+        return cancellationSignal != null;
     }
 
     public void stopImport() {
@@ -56,7 +64,7 @@ public class UpdateImporter {
         }
     }
 
-    public void openImportPicker() {
+    public void openImportPicker(Activity activity) {
         final Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE)
                 .setType(MIME_ZIP);
@@ -80,8 +88,9 @@ public class UpdateImporter {
 
         workingThread = new Thread(() -> {
             final Update update = importUpdate(uri, signal);
-            activity.runOnUiThread(() -> {
+            context.getMainExecutor().execute(() -> {
                 if (!signal.isCanceled()) {
+                    cancellationSignal = null;
                     callbacks.onImportCompleted(update);
                 }
             });
@@ -98,7 +107,7 @@ public class UpdateImporter {
             verifyPackage(importedFile);
             signal.throwIfCanceled();
 
-            final File outFile = new File(Utils.getDownloadPath(activity), FILE_NAME);
+            final File outFile = new File(Utils.getDownloadPath(context), FILE_NAME);
             if (!importedFile.renameTo(outFile)) {
                 throw new IOException("Failed to move imported update to " + outFile);
             }
@@ -122,13 +131,13 @@ public class UpdateImporter {
     @SuppressLint("SetWorldReadable")
     @SuppressWarnings("ResultOfMethodCallIgnored")
     private File importFile(Uri uri, CancellationSignal signal) throws IOException {
-        try (ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
+        try (ParcelFileDescriptor parcelDescriptor = context.getContentResolver()
                 .openFileDescriptor(uri, "r")) {
             if (parcelDescriptor == null) {
                 throw new IOException("Failed to obtain fileDescriptor");
             }
 
-            final File downloadDir = Utils.getDownloadPath(activity);
+            final File downloadDir = Utils.getDownloadPath(context);
             // An import that was killed midway leaves its copy behind.
             final File[] leftovers = downloadDir.listFiles(
                     (dir, name) -> name.startsWith(TEMP_PREFIX) && name.endsWith(TEMP_SUFFIX));
@@ -157,7 +166,7 @@ public class UpdateImporter {
 
     private Update buildLocalUpdate(File file) throws IOException {
         final OtaMetadataParser metadata = new OtaMetadataParser(file);
-        final String name = activity.getString(R.string.local_update_name);
+        final String name = context.getString(R.string.local_update_name);
         return new Update.Builder()
             .setName(name)
             .setFile(file)
@@ -185,7 +194,7 @@ public class UpdateImporter {
     }
 
     private void addUpdate(Update update) {
-        UpdaterController controller = UpdaterController.getInstance(activity);
+        UpdaterController controller = UpdaterController.getInstance(context);
         controller.addLocalUpdate(update);
     }
 

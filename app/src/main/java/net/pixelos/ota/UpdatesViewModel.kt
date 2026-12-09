@@ -59,6 +59,9 @@ class UpdatesViewModel(
     private val networkMonitor = updaterApplication.networkMonitor
     private var changelogJob: Job? = null
 
+    /** Kept here so that an import survives configuration changes. */
+    val updateImporter = UpdateImporter(application)
+
     init {
         viewModelScope.launch {
             appStateRepository.lastCheckedTimestampFlow.collect { ts ->
@@ -82,6 +85,10 @@ class UpdatesViewModel(
                     _uiState.update { it.copy(isOnline = networkState.isOnline) }
                 }
         }
+    }
+
+    override fun onCleared() {
+        updateImporter.stopImport()
     }
 
     fun fetchUpdates() {
