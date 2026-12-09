@@ -22,10 +22,12 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import com.android.settingslib.spa.framework.compose.LocalNavController
 import com.android.settingslib.spa.framework.compose.NavControllerWrapper
 import com.android.settingslib.spa.framework.theme.SettingsTheme
 import net.pixelos.ota.controller.UpdaterController
+import net.pixelos.ota.data.ChangelogState
 import net.pixelos.ota.data.Update
 import net.pixelos.ota.data.UpdateStatus
 import net.pixelos.ota.preferences.PreferencesActivity
@@ -34,6 +36,8 @@ import net.pixelos.ota.ui.SystemUpdateScreen
 import net.pixelos.ota.updates.action.AlertDialogState
 import net.pixelos.ota.updates.action.UpdateActionDialog
 import net.pixelos.ota.updates.action.UpdateActionHandler
+import net.pixelos.ota.updates.action.UpdateActionType
+import net.pixelos.ota.updates.state.ProgressState
 import net.pixelos.ota.updates.state.UpdateItemStateMapper
 import net.pixelos.ota.updatescheck.UpdatesCheckState
 import net.pixelos.ota.updatescheck.rememberUpdatesCheckUiState
@@ -42,8 +46,6 @@ abstract class UpdatesScaffoldActivity : ComponentActivity() {
     private val viewModel by viewModels<UpdatesViewModel>()
     private var activeUpdaterController: UpdaterController? by mutableStateOf(null)
     private var controllerStateVersion: Int by mutableIntStateOf(0)
-
-    protected var importDialogVisible: Boolean by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -79,10 +81,22 @@ abstract class UpdatesScaffoldActivity : ComponentActivity() {
                         },
                         onControllerStateChanged = { notifyControllerStateChanged() },
                     )
-                    if (importDialogVisible) {
+                    if (uiState.isImporting) {
                         ProgressDialog(
                             title = stringResource(R.string.local_update_import),
                             text = stringResource(R.string.local_update_import_progress),
+                            onCancel = { viewModel.cancelImport() },
+                        )
+                    }
+                    if (uiState.importFailed) {
+                        UpdateActionDialog(
+                            dialog = AlertDialogState(
+                                title = stringResource(R.string.local_update_import),
+                                text = AnnotatedString(
+                                    stringResource(R.string.local_update_import_failure)
+                                ),
+                            ),
+                            onDismiss = { viewModel.dismissImportFailure() },
                         )
                     }
                 }
@@ -134,13 +148,19 @@ private fun UpdatesScaffoldContent(
     val latestMeteredNetworkWarning by rememberUpdatedState(meteredNetworkWarning)
 
     // Room only keeps persistent statuses; use the controller's live ones.
-    val liveUpdates = remember(uiState.updates, updaterController, controllerStateVersion) {
+    val liveUpdates = remember(
+        uiState.updates,
+        uiState.isImporting,
+        updaterController,
+        controllerStateVersion,
+    ) {
         val controller = updaterController ?: return@remember uiState.updates
         uiState.updates.mapNotNull { controller.getUpdate(it.downloadId) }
     }
 
     val updateItems = remember(
         uiState.updates,
+        uiState.isImporting,
         updaterController,
         networkState,
         streamUpdatesEnabled,
@@ -179,10 +199,17 @@ private fun UpdatesScaffoldContent(
     val model = uiState.updatesCheckModel
     val checkUiState = rememberUpdatesCheckUiState(model.state)
     val isChecking = checkUiState.displayedState is UpdatesCheckState.Checking
-    val isPreparing = liveUpdates.any { it.status == UpdateStatus.STARTING }
+    val isPreparing = liveUpdates.any {
+        it.status == UpdateStatus.STARTING &&
+                updaterController?.isInstallingUpdate(it.downloadId) == true
+    }
     val isIdleAndEmpty = updateItems.isEmpty() && !isChecking
 
-    val activeItem = updateItems.firstOrNull { it.progress != null }
+    val activeItem = updateItems.firstOrNull {
+        val progress = it.progress
+        (progress != null && !(progress is ProgressState.Determinate && progress.isPaused)) ||
+                it.actions.primary?.type == UpdateActionType.REBOOT
+    } ?: updateItems.firstOrNull { it.downloadId == Update.LOCAL_ID }
         ?: updaterController?.getDisplayUpdateId()?.let { id ->
             updateItems.firstOrNull { it.downloadId == id }
         } ?: updateItems.firstOrNull()
@@ -193,25 +220,51 @@ private fun UpdatesScaffoldContent(
                 it.status == UpdateStatus.VERIFICATION_FAILED) &&
                 updaterController?.getFullFallback(it.downloadId) != null
     }
+    val visibleUpdates = liveUpdates - failedIncrementals.toSet()
+    val activeUpdate = activeItem?.let { item ->
+        visibleUpdates.firstOrNull { it.downloadId == item.downloadId }
+    }
+    val isLocalUpdate = activeItem?.downloadId == Update.LOCAL_ID
+    val allowNewUpdates = updaterController?.isBusy != true
+
+    val (supportingText, supportingTextIsError) = when {
+        activeUpdate?.status == UpdateStatus.UPDATED_NEED_REBOOT ->
+            stringResource(R.string.installing_update_finished_summary) to false
+
+        activeUpdate?.status == UpdateStatus.INSTALLATION_FAILED ->
+            stringResource(R.string.installing_update_error_summary) to true
+
+        activeUpdate?.status == UpdateStatus.NOT_ENOUGH_SPACE ->
+            stringResource(R.string.not_enough_space_summary) to true
+
+        activeUpdate?.status == UpdateStatus.VERIFICATION_FAILED ->
+            stringResource(R.string.snack_download_verification_failed) to true
+
+        activeUpdate?.status == UpdateStatus.PAUSED_ERROR ->
+            stringResource(R.string.snack_download_failed) to true
+
+        checkUiState.displayedState is UpdatesCheckState.Error ->
+            stringResource(R.string.updates_check_failed) to true
+
+        checkUiState.displayedState is UpdatesCheckState.NoInternet && updateItems.isEmpty() ->
+            stringResource(R.string.check_your_internet_connection) to true
+
+        else -> null to false
+    }
 
     SystemUpdateScreen(
         headline = getHeadline(
-            updates = liveUpdates - failedIncrementals,
+            updates = activeUpdate?.let { listOf(it) } ?: visibleUpdates,
+            activeUpdate = activeUpdate,
             displayedCheckState = checkUiState.displayedState,
             isPreparing = isPreparing,
             hasUpdateItems = updateItems.isNotEmpty(),
         ),
-        supportingText = when (checkUiState.displayedState) {
-            UpdatesCheckState.NoInternet ->
-                stringResource(R.string.check_your_internet_connection)
-
-            UpdatesCheckState.Error -> stringResource(R.string.updates_check_failed)
-            else -> null
-        },
-        supportingTextIsError = checkUiState.displayedState is UpdatesCheckState.NoInternet ||
-                checkUiState.displayedState is UpdatesCheckState.Error,
+        supportingText = supportingText,
+        supportingTextIsError = supportingTextIsError,
         isBusy = isChecking,
-        canCheckForUpdates = model.canCheckForUpdates,
+        canCheckForUpdates = model.canCheckForUpdates && allowNewUpdates,
+        allowNewUpdates = allowNewUpdates,
         showDeviceInfo = isIdleAndEmpty,
         lastCheckedTimestamp = if (isIdleAndEmpty) model.lastCheckedTimestamp else 0L,
         onBackClick = onBackClick,
@@ -219,7 +272,7 @@ private fun UpdatesScaffoldContent(
         onLocalUpdateClick = onLocalUpdateClick,
         onPreferencesClick = onPreferencesClick,
         updateItem = if (isChecking) null else activeItem,
-        changelogState = uiState.changelogState,
+        changelogState = if (isLocalUpdate) ChangelogState.Idle else uiState.changelogState,
         onUpdateAction = { action ->
             val item = activeItem
             val controller = updaterController
@@ -236,6 +289,7 @@ private fun UpdatesScaffoldContent(
 @Composable
 private fun getHeadline(
     updates: List<Update>,
+    activeUpdate: Update?,
     displayedCheckState: UpdatesCheckState,
     isPreparing: Boolean,
     hasUpdateItems: Boolean,
@@ -249,6 +303,9 @@ private fun getHeadline(
     updates.any { it.status == UpdateStatus.NOT_ENOUGH_SPACE } ->
         stringResource(R.string.not_enough_space)
 
+    updates.any { it.status == UpdateStatus.VERIFICATION_FAILED } ->
+        stringResource(R.string.verification_failed_title)
+
     updates.any { it.status == UpdateStatus.INSTALLING } ->
         stringResource(R.string.installing_update_title)
 
@@ -257,12 +314,9 @@ private fun getHeadline(
     displayedCheckState is UpdatesCheckState.Checking ->
         stringResource(R.string.checking_for_update_title)
 
-    displayedCheckState is UpdatesCheckState.NoInternet ||
-            displayedCheckState is UpdatesCheckState.Error ->
-        stringResource(R.string.updates_check_failed_title)
-
-    updates.any { it.status == UpdateStatus.DOWNLOADING } ->
-        stringResource(R.string.downloading_update_title)
+    updates.any {
+        it.status == UpdateStatus.STARTING || it.status == UpdateStatus.DOWNLOADING
+    } -> stringResource(R.string.downloading_update_title)
 
     updates.any { it.status == UpdateStatus.VERIFYING } ->
         stringResource(R.string.verifying_update_title)
@@ -273,7 +327,14 @@ private fun getHeadline(
                 it.status == UpdateStatus.INSTALLATION_SUSPENDED
     } -> stringResource(R.string.update_paused_title)
 
+    activeUpdate?.status == UpdateStatus.VERIFIED ->
+        stringResource(R.string.update_ready_to_install_title)
+
     hasUpdateItems -> stringResource(R.string.update_available_title)
+
+    displayedCheckState is UpdatesCheckState.NoInternet ||
+            displayedCheckState is UpdatesCheckState.Error ->
+        stringResource(R.string.updates_check_failed_title)
 
     else -> stringResource(R.string.system_up_to_date_title)
 }
