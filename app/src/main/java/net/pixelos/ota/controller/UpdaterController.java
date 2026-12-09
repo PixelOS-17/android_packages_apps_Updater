@@ -684,7 +684,11 @@ public class UpdaterController {
         if (markIncrementalFailed(downloadId, UpdateStatus.INSTALLATION_FAILED)) {
             return;
         }
-        setUpdate(downloadId, getUpdate(downloadId).toBuilder()
+        Update update = getUpdate(downloadId);
+        if (update == null) {
+            return;
+        }
+        setUpdate(downloadId, update.toBuilder()
                 .setInstallProgress(0)
                 .setStatus(UpdateStatus.INSTALLATION_FAILED)
                 .build());

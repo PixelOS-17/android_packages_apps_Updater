@@ -7,7 +7,11 @@ package net.pixelos.ota.controller;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.DeadObjectException;
+import android.os.IBinder;
 import android.os.PowerManager;
+import android.os.RemoteException;
+import android.os.ServiceManager;
 import android.os.ServiceSpecificException;
 import android.os.UpdateEngine;
 import android.os.UpdateEngineCallback;
@@ -41,6 +45,8 @@ class ABUpdateInstaller {
 
     private static final String TAG = "ABUpdateInstaller";
 
+    private static final String UPDATE_ENGINE_SERVICE = "android.os.UpdateEngineService";
+
     private static final String PREF_INSTALLING_AB_ID = "installing_ab_id";
     private static final String PREF_INSTALLING_SUSPENDED_AB_ID = "installing_suspended_ab_id";
 
@@ -50,10 +56,14 @@ class ABUpdateInstaller {
     private final UserPreferencesRepository mUserPreferencesRepository;
     private final Context mContext;
     private final PowerManager.WakeLock mWakeLock;
-    private String mDownloadId;
+    private volatile String mDownloadId;
 
-    private final UpdateEngine mUpdateEngine;
+    private final Object mEngineLock = new Object();
+    private UpdateEngine mUpdateEngine;
+    private IBinder mEngineBinder;
     private boolean mBound;
+    private volatile boolean mHasSeenActiveStatus;
+    private volatile boolean mCancelling;
 
     private boolean mFinalizing;
     private int mProgress;
@@ -62,7 +72,14 @@ class ABUpdateInstaller {
 
         @Override
         public void onStatusUpdate(int status, float percent) {
-            Update update = mUpdaterController.getUpdate(mDownloadId);
+            if (mCancelling) {
+                return;
+            }
+            String downloadId = mDownloadId;
+            if (downloadId == null) {
+                return;
+            }
+            Update update = mUpdaterController.getUpdate(downloadId);
             if (update == null) {
                 // We read the id from a preference, the update could no longer exist
                 installationDone(status == UpdateEngine.UpdateStatusConstants.UPDATED_NEED_REBOOT);
@@ -70,21 +87,41 @@ class ABUpdateInstaller {
             }
 
             switch (status) {
+                case UpdateEngine.UpdateStatusConstants.UPDATE_AVAILABLE: {
+                    mHasSeenActiveStatus = true;
+                }
+                break;
+
                 case UpdateEngine.UpdateStatusConstants.DOWNLOADING:
+                case UpdateEngine.UpdateStatusConstants.VERIFYING:
                 case UpdateEngine.UpdateStatusConstants.FINALIZING: {
-                    if (update.getStatus() != UpdateStatus.INSTALLING) {
-                        update = update.withStatus(UpdateStatus.INSTALLING);
-                        mUpdaterController.setUpdate(mDownloadId, update);
-                        mUpdaterController.notifyUpdateChange(mDownloadId);
+                    mHasSeenActiveStatus = true;
+                    // Binding replays the last active phase even while processing is suspended.
+                    UpdateStatus phase = isInstallingUpdateSuspended(mContext)
+                            ? UpdateStatus.INSTALLATION_SUSPENDED : UpdateStatus.INSTALLING;
+                    boolean statusChanged = update.getStatus() != phase;
+                    if (status == UpdateEngine.UpdateStatusConstants.DOWNLOADING) {
+                        mProgress = Math.round(percent * 100);
+                        mFinalizing = false;
+                    } else if (status == UpdateEngine.UpdateStatusConstants.VERIFYING) {
+                        mProgress = Math.round(percent * 50);
+                        mFinalizing = true;
+                    } else {
+                        mProgress = 50 + Math.round(percent * 50);
+                        mFinalizing = true;
                     }
-                    mProgress = Math.round(percent * 100);
-                    mFinalizing = status == UpdateEngine.UpdateStatusConstants.FINALIZING;
                     update = update.toBuilder()
+                            .setStatus(phase)
                             .setInstallProgress(mProgress)
                             .setFinalizing(mFinalizing)
                             .build();
-                    mUpdaterController.setUpdate(mDownloadId, update);
-                    mUpdaterController.notifyInstallProgress(mDownloadId);
+                    mUpdaterController.setUpdate(downloadId, update);
+                    if (statusChanged) {
+                        mUpdaterController.notifyUpdateChange(downloadId);
+                    }
+                    if (phase == UpdateStatus.INSTALLING) {
+                        mUpdaterController.notifyInstallProgress(downloadId);
+                    }
                 }
                 break;
 
@@ -94,12 +131,16 @@ class ABUpdateInstaller {
                             .setInstallProgress(0)
                             .setStatus(UpdateStatus.UPDATED_NEED_REBOOT)
                             .build();
-                    mUpdaterController.setUpdate(mDownloadId, update);
-                    mUpdaterController.notifyUpdateChange(mDownloadId);
+                    mUpdaterController.setUpdate(downloadId, update);
+                    mUpdaterController.notifyUpdateChange(downloadId);
                 }
                 break;
 
                 case UpdateEngine.UpdateStatusConstants.IDLE: {
+                    // Ignore the initial IDLE pushed by bind() before applyPayload() runs.
+                    if (!mHasSeenActiveStatus) {
+                        break;
+                    }
                     // The service was restarted because we thought we were installing an
                     // update, but we aren't, so clear everything.
                     installationDone(false);
@@ -110,14 +151,20 @@ class ABUpdateInstaller {
 
         @Override
         public void onPayloadApplicationComplete(int errorCode) {
+            if (mCancelling) {
+                return;
+            }
             if (errorCode != UpdateEngine.ErrorCodeConstants.SUCCESS) {
                 installationDone(false);
-                if (errorCode == UpdateEngine.ErrorCodeConstants.NOT_ENOUGH_SPACE) {
-                    mUpdaterController.markNotEnoughSpace(mDownloadId);
-                } else {
-                    mUpdaterController.markInstallationFailed(mDownloadId);
+                String downloadId = mDownloadId;
+                if (downloadId != null) {
+                    if (errorCode == UpdateEngine.ErrorCodeConstants.NOT_ENOUGH_SPACE) {
+                        mUpdaterController.markNotEnoughSpace(downloadId);
+                    } else {
+                        mUpdaterController.markInstallationFailed(downloadId);
+                    }
+                    mUpdaterController.notifyUpdateChange(downloadId);
                 }
-                mUpdaterController.notifyUpdateChange(mDownloadId);
             } else {
                 releaseWakeLock();
             }
@@ -154,8 +201,12 @@ class ABUpdateInstaller {
     }
 
     private void applyPerformanceMode(boolean enable) {
+        UpdateEngine engine = getEngine();
+        if (engine == null) {
+            return;
+        }
         try {
-            mUpdateEngine.setPerformanceMode(enable);
+            engine.setPerformanceMode(enable);
         } catch (Throwable e) {
             Log.w(TAG, "Could not set performance mode", e);
         }
@@ -183,6 +234,111 @@ class ABUpdateInstaller {
         }
     }
 
+    private static boolean isDeadEngine(RuntimeException e) {
+        return e.getCause() instanceof DeadObjectException;
+    }
+
+    private UpdateEngine getEngine() {
+        synchronized (mEngineLock) {
+            if (mUpdateEngine == null) {
+                try {
+                    IBinder binder = ServiceManager.getServiceOrThrow(UPDATE_ENGINE_SERVICE);
+                    binder.linkToDeath(() -> onEngineDied(binder), 0);
+                    mUpdateEngine = new UpdateEngine();
+                    mEngineBinder = binder;
+                } catch (ServiceManager.ServiceNotFoundException | RemoteException
+                        | IllegalStateException e) {
+                    Log.e(TAG, "update_engine service unavailable", e);
+                    return null;
+                }
+            }
+            return mUpdateEngine;
+        }
+    }
+
+    private void resetEngine() {
+        synchronized (mEngineLock) {
+            mBound = false;
+            mUpdateEngine = null;
+            mEngineBinder = null;
+        }
+    }
+
+    private void onEngineDied(IBinder binder) {
+        synchronized (mEngineLock) {
+            // A failed call can report the death first, and the engine may be a new one by now.
+            if (binder != mEngineBinder) {
+                return;
+            }
+            resetEngine();
+        }
+        if (mCancelling) {
+            return;
+        }
+
+        String installingId = PreferenceManager.getDefaultSharedPreferences(mContext)
+                .getString(PREF_INSTALLING_AB_ID, null);
+        if (installingId == null) {
+            return;
+        }
+        Log.e(TAG, "update_engine died during install");
+        installationDone(false);
+        mUpdaterController.markInstallationFailed(installingId);
+        mUpdaterController.notifyUpdateChange(installingId);
+    }
+
+    private boolean bindEngine() {
+        synchronized (mEngineLock) {
+            if (mBound) {
+                return true;
+            }
+            UpdateEngine engine = getEngine();
+            if (engine == null) {
+                return false;
+            }
+            try {
+                mBound = engine.bind(mUpdateEngineCallback);
+                return mBound;
+            } catch (RuntimeException e) {
+                if (!isDeadEngine(e)) {
+                    throw e;
+                }
+                Log.w(TAG, "update_engine died, reconnecting", e);
+                resetEngine();
+                engine = getEngine();
+                if (engine == null) {
+                    return false;
+                }
+                mBound = engine.bind(mUpdateEngineCallback);
+                return mBound;
+            }
+        }
+    }
+
+    private void unbindEngine() {
+        synchronized (mEngineLock) {
+            if (!mBound) {
+                return;
+            }
+            try {
+                mUpdateEngine.unbind();
+            } catch (RuntimeException e) {
+                Log.w(TAG, "Could not unbind from update_engine", e);
+            }
+            mBound = false;
+        }
+    }
+
+    private UpdateEngine getBoundEngine() {
+        synchronized (mEngineLock) {
+            if (!mBound) {
+                Log.e(TAG, "Not connected to update engine");
+                return null;
+            }
+            return mUpdateEngine;
+        }
+    }
+
     private ABUpdateInstaller(Context context, UpdaterController updaterController,
             UserPreferencesRepository userPreferencesRepository) {
         mUpdaterController = updaterController;
@@ -191,7 +347,6 @@ class ABUpdateInstaller {
         PowerManager powerManager = mContext.getSystemService(PowerManager.class);
         mWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Updater:ab_install");
         mWakeLock.setReferenceCounted(false);
-        mUpdateEngine = new UpdateEngine();
     }
 
     static synchronized ABUpdateInstaller getInstance(Context context,
@@ -265,7 +420,7 @@ class ABUpdateInstaller {
 
         new Thread(() -> {
             try {
-                int cleanupResult = mUpdateEngine.cleanupAppliedPayload();
+                int cleanupResult = cleanupAppliedPayloadWithRetry();
                 if (cleanupResult == UpdateEngine.ErrorCodeConstants.DEVICE_CORRUPTED) {
                     Log.e(TAG, "Device is corrupted, cannot apply update");
                     mUpdaterController.markInstallationFailed(downloadId);
@@ -283,12 +438,41 @@ class ABUpdateInstaller {
                 }
                 applyUpdate(downloadUrl, update.getPayloadOffset(),
                         update.getPayloadSize(), headerKeyValuePairs);
-            } catch (IOException | ServiceSpecificException e) {
+            } catch (IOException | ServiceSpecificException | IllegalStateException e) {
                 Log.e(TAG, "Could not prepare streaming update", e);
+                mUpdaterController.markInstallationFailed(downloadId);
+                mUpdaterController.notifyUpdateChange(downloadId);
+            } catch (RuntimeException e) {
+                if (!isDeadEngine(e)) {
+                    throw e;
+                }
+                Log.e(TAG, "update_engine died while preparing streaming update", e);
+                resetEngine();
                 mUpdaterController.markInstallationFailed(downloadId);
                 mUpdaterController.notifyUpdateChange(downloadId);
             }
         }, "UpdaterStreamingInstall").start();
+    }
+
+    private int cleanupAppliedPayloadWithRetry() {
+        UpdateEngine engine = getEngine();
+        if (engine == null) {
+            return UpdateEngine.ErrorCodeConstants.ERROR;
+        }
+        try {
+            return engine.cleanupAppliedPayload();
+        } catch (RuntimeException e) {
+            if (!isDeadEngine(e)) {
+                throw e;
+            }
+            Log.w(TAG, "update_engine died during cleanup, reconnecting", e);
+            resetEngine();
+            engine = getEngine();
+            if (engine == null) {
+                return UpdateEngine.ErrorCodeConstants.ERROR;
+            }
+            return engine.cleanupAppliedPayload();
+        }
     }
 
     @SuppressLint("SetWorldReadable")
@@ -299,6 +483,10 @@ class ABUpdateInstaller {
         if (metadataOffset == null || metadataSize == null) {
             return true;
         }
+        UpdateEngine engine = getEngine();
+        if (engine == null) {
+            return true;
+        }
         SingleRangeHttpFetcher fetcher = new SingleRangeHttpFetcher(update.getDownloadUrl(),
                 ((UpdaterApplication) mContext).getHttpClient());
         byte[] metadataBytes = fetcher.download(metadataOffset, metadataSize);
@@ -307,7 +495,7 @@ class ABUpdateInstaller {
         try {
             Files.write(metadataFile.toPath(), metadataBytes);
             metadataFile.setReadable(true, false);
-            UpdateEngine.AllocateSpaceResult result = mUpdateEngine.allocateSpace(
+            UpdateEngine.AllocateSpaceResult result = engine.allocateSpace(
                     metadataFile.getAbsolutePath(), payloadProperties);
             if (result.getErrorCode() == UpdateEngine.ErrorCodeConstants.NOT_ENOUGH_SPACE) {
                 Log.e(TAG, "Not enough space for streaming update, required bytes="
@@ -330,14 +518,13 @@ class ABUpdateInstaller {
 
     private void applyUpdate(String url, long offset, long size,
             String[] headerKeyValuePairs) {
-        if (!mBound) {
-            mBound = mUpdateEngine.bind(mUpdateEngineCallback);
-            if (!mBound) {
-                Log.e(TAG, "Could not bind");
-                mUpdaterController.markInstallationFailed(mDownloadId);
-                mUpdaterController.notifyUpdateChange(mDownloadId);
-                return;
-            }
+        mHasSeenActiveStatus = false;
+        mCancelling = false;
+        if (!bindEngine()) {
+            Log.e(TAG, "Could not bind");
+            mUpdaterController.markInstallationFailed(mDownloadId);
+            mUpdaterController.notifyUpdateChange(mDownloadId);
+            return;
         }
 
         boolean perfMode = shouldEnablePerformanceMode(
@@ -346,29 +533,44 @@ class ABUpdateInstaller {
 
         String[] headers = buildPayloadHeaders(headerKeyValuePairs, perfMode);
 
-        try {
-            mUpdateEngine.applyPayload(url, offset, size, headers);
-        } catch (ServiceSpecificException e) {
-            if (e.errorCode == 66 /* kUpdateAlreadyInstalled */) {
-                installationDone(true);
-                Update update = mUpdaterController.getUpdate(mDownloadId);
-                mUpdaterController.setUpdate(mDownloadId,
-                        update.withStatus(UpdateStatus.UPDATED_NEED_REBOOT));
-                mUpdaterController.notifyUpdateChange(mDownloadId);
-                return;
-            }
-            throw e;
-        }
-
         Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId,
-                update.withStatus(UpdateStatus.INSTALLING));
-        mUpdaterController.notifyUpdateChange(mDownloadId);
-
+        if (update != null) {
+            mUpdaterController.setUpdate(mDownloadId,
+                    update.withStatus(UpdateStatus.INSTALLING));
+        }
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
                 .apply();
         acquireWakeLock();
+
+        try {
+            UpdateEngine engine = getBoundEngine();
+            if (engine == null) {
+                throw new IllegalStateException("update_engine service unavailable");
+            }
+            engine.applyPayload(url, offset, size, headers);
+        } catch (ServiceSpecificException e) {
+            if (e.errorCode == 66 /* kUpdateAlreadyInstalled */) {
+                installationDone(true);
+                Update current = mUpdaterController.getUpdate(mDownloadId);
+                if (current != null) {
+                    mUpdaterController.setUpdate(mDownloadId,
+                            current.withStatus(UpdateStatus.UPDATED_NEED_REBOOT));
+                    mUpdaterController.notifyUpdateChange(mDownloadId);
+                }
+                return;
+            }
+            installationDone(false);
+            throw e;
+        } catch (RuntimeException e) {
+            if (isDeadEngine(e)) {
+                resetEngine();
+            }
+            installationDone(false);
+            throw e;
+        }
+
+        mUpdaterController.notifyUpdateChange(mDownloadId);
     }
 
     public void reconnect() {
@@ -377,33 +579,46 @@ class ABUpdateInstaller {
             return;
         }
 
-        if (mBound) {
-            return;
+        synchronized (mEngineLock) {
+            if (mBound) {
+                return;
+            }
         }
 
-        mDownloadId = PreferenceManager.getDefaultSharedPreferences(mContext)
+        String installingId = PreferenceManager.getDefaultSharedPreferences(mContext)
                 .getString(PREF_INSTALLING_AB_ID, null);
-
-        // We will get a status notification as soon as we are connected
-        mBound = mUpdateEngine.bind(mUpdateEngineCallback);
-        if (!mBound) {
-            Log.e(TAG, "Could not bind");
+        if (installingId == null) {
+            // Update already finished and is waiting for reboot.
             return;
         }
+        mDownloadId = installingId;
 
         applyPerformanceMode(shouldEnablePerformanceMode(
                 mUserPreferencesRepository.getAbPerfModeBlocking()));
-        if (!isInstallingUpdateSuspended(mContext)) {
+        boolean suspended = isInstallingUpdateSuspended(mContext);
+        if (!suspended) {
             acquireWakeLock();
+        }
+
+        mHasSeenActiveStatus = true;
+        mCancelling = false;
+        // We will get a status notification as soon as we are connected
+        if (!bindEngine()) {
+            Log.e(TAG, "Could not bind");
+            if (!suspended) {
+                releaseWakeLock();
+            }
         }
     }
 
     private void installationDone(boolean needsReboot) {
         releaseWakeLock();
+        unbindEngine();
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(Constants.PREF_NEEDS_REBOOT_ID, id)
                 .remove(PREF_INSTALLING_AB_ID)
+                .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .apply();
     }
 
@@ -413,19 +628,30 @@ class ABUpdateInstaller {
             return;
         }
 
-        if (!mBound) {
-            Log.e(TAG, "Not connected to update engine");
+        UpdateEngine engine = getBoundEngine();
+        if (engine == null) {
             return;
         }
 
-        mUpdateEngine.cancel();
+        mCancelling = true;
+        unbindEngine();
+        try {
+            engine.cancel();
+        } catch (RuntimeException e) {
+            if (!isDeadEngine(e)) {
+                throw e;
+            }
+            Log.w(TAG, "update_engine died during cancel", e);
+            resetEngine();
+        }
         installationDone(false);
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId,
-                update.withStatus(UpdateStatus.INSTALLATION_CANCELLED));
-        mUpdaterController.notifyUpdateChange(mDownloadId);
-
+        if (update != null) {
+            mUpdaterController.setUpdate(mDownloadId,
+                    update.withStatus(UpdateStatus.INSTALLATION_CANCELLED));
+            mUpdaterController.notifyUpdateChange(mDownloadId);
+        }
     }
 
     public void suspend() {
@@ -434,23 +660,33 @@ class ABUpdateInstaller {
             return;
         }
 
-        if (!mBound) {
-            Log.e(TAG, "Not connected to update engine");
+        UpdateEngine engine = getBoundEngine();
+        if (engine == null) {
             return;
         }
 
-        mUpdateEngine.suspend();
+        try {
+            engine.suspend();
+        } catch (RuntimeException e) {
+            if (!isDeadEngine(e)) {
+                throw e;
+            }
+            // onEngineDied() marks the install as failed.
+            Log.w(TAG, "update_engine died during suspend", e);
+            return;
+        }
         releaseWakeLock();
-
-        Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId,
-                update.withStatus(UpdateStatus.INSTALLATION_SUSPENDED));
-        mUpdaterController.notifyUpdateChange(mDownloadId);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(PREF_INSTALLING_SUSPENDED_AB_ID, mDownloadId)
                 .apply();
 
+        Update update = mUpdaterController.getUpdate(mDownloadId);
+        if (update != null) {
+            mUpdaterController.setUpdate(mDownloadId,
+                    update.withStatus(UpdateStatus.INSTALLATION_SUSPENDED));
+            mUpdaterController.notifyUpdateChange(mDownloadId);
+        }
     }
 
     public void resume() {
@@ -459,26 +695,36 @@ class ABUpdateInstaller {
             return;
         }
 
-        if (!mBound) {
-            Log.e(TAG, "Not connected to update engine");
+        UpdateEngine engine = getBoundEngine();
+        if (engine == null) {
             return;
         }
 
-        mUpdateEngine.resume();
+        try {
+            engine.resume();
+        } catch (RuntimeException e) {
+            if (!isDeadEngine(e)) {
+                throw e;
+            }
+            // onEngineDied() marks the install as failed.
+            Log.w(TAG, "update_engine died during resume", e);
+            return;
+        }
         acquireWakeLock();
-
-        Update update = mUpdaterController.getUpdate(mDownloadId);
-        mUpdaterController.setUpdate(mDownloadId, update.toBuilder()
-                .setStatus(UpdateStatus.INSTALLING)
-                .setInstallProgress(mProgress)
-                .setFinalizing(mFinalizing)
-                .build());
-        mUpdaterController.notifyUpdateChange(mDownloadId);
-        mUpdaterController.notifyInstallProgress(mDownloadId);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .apply();
 
+        Update update = mUpdaterController.getUpdate(mDownloadId);
+        if (update != null) {
+            mUpdaterController.setUpdate(mDownloadId, update.toBuilder()
+                    .setStatus(UpdateStatus.INSTALLING)
+                    .setInstallProgress(mProgress)
+                    .setFinalizing(mFinalizing)
+                    .build());
+            mUpdaterController.notifyUpdateChange(mDownloadId);
+            mUpdaterController.notifyInstallProgress(mDownloadId);
+        }
     }
 }
