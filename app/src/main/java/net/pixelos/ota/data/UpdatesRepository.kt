@@ -28,6 +28,7 @@ import net.pixelos.ota.misc.Utils
 import net.pixelos.ota.notifications.NotificationHelper
 import net.pixelos.ota.util.NetworkMonitor
 import okhttp3.OkHttpClient
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -59,12 +60,14 @@ class UpdatesRepository(
 
         val networkUpdates = withContext(Dispatchers.IO) {
             val network = networkDataSource.fetchUpdates()
+                .filter { filterUpdates(it.toUpdate()) }
             val applicable = network.filter { isIncrementalApplicable(it) }
             persistIncrementalLinks(applicable)
             network.flatMap { update ->
-                val incremental = update.toIncrementalUpdate().takeIf { update in applicable }
+                val incremental = update.toIncrementalUpdate()
+                    ?.takeIf { update in applicable && filterUpdates(it) }
                 listOfNotNull(update.toUpdate(), incremental)
-            }.filter { filterUpdates(it) }
+            }
         }
 
         val networkIds = networkUpdates.map { it.downloadId }.toSet()
@@ -134,32 +137,71 @@ class UpdatesRepository(
     }
 
     /**
-     * Checks that the incremental applies to the running build: update_engine verifies A/B
-     * payloads, and non-A/B packages must list this build as their source.
+     * Checks whether the incremental applies to the running build. Only definite results are
+     * cached, so transient errors are retried.
      */
     private fun isIncrementalApplicable(update: NetworkUpdate): Boolean {
         val delta = update.incremental?.firstOrNull() ?: return false
+        getCachedIncrementalResult(delta.sha256)?.let { return it }
+
         val ranges = delta.otaPropertyFiles?.parsePackageFileRanges(delta.size) ?: return false
         val fetcher = SingleRangeHttpFetcher(delta.url, httpClient)
         return try {
-            if (DeviceInfoUtils.isABDevice) {
-                val range = ranges[Constants.AB_PAYLOAD_METADATA_PATH] ?: return false
-                val metadata = File(Utils.getDownloadPath(context), "${delta.sha256}.metadata")
-                try {
-                    metadata.writeBytes(fetcher.download(range.offset, range.size))
-                    metadata.setReadable(true, false)
-                    UpdateEngine().verifyPayloadMetadata(metadata.path)
-                } finally {
-                    metadata.delete()
-                }
-            } else {
-                val range = ranges[Constants.OTA_METADATA_PB_PATH] ?: return false
+            ranges[Constants.OTA_METADATA_PB_PATH]?.let { range ->
                 val metadata = OtaMetadata.parseFrom(fetcher.download(range.offset, range.size))
-                Build.FINGERPRINT in metadata.precondition.build
+                val preBuilds = metadata.precondition?.build
+                if (!DeviceInfoUtils.isABDevice) {
+                    val applicable = preBuilds != null && Build.FINGERPRINT in preBuilds
+                    cacheIncrementalResult(delta.sha256, applicable)
+                    return applicable
+                }
+                if (!preBuilds.isNullOrEmpty() && Build.FINGERPRINT !in preBuilds) {
+                    cacheIncrementalResult(delta.sha256, false)
+                    return false
+                }
+            }
+
+            if (!DeviceInfoUtils.isABDevice) {
+                return false
+            }
+
+            val range = ranges[Constants.AB_PAYLOAD_METADATA_PATH] ?: return false
+            val metadata = File(Utils.getDownloadPath(context), "${delta.sha256}.metadata")
+            try {
+                metadata.writeBytes(fetcher.download(range.offset, range.size))
+                metadata.setReadable(true, false)
+                val applicable = UpdateEngine().verifyPayloadMetadata(metadata.path)
+                cacheIncrementalResult(delta.sha256, applicable)
+                applicable
+            } finally {
+                metadata.delete()
             }
         } catch (e: Exception) {
             Log.w(TAG, "${delta.filename} can't be applied to this build", e)
             false
+        }
+    }
+
+    private fun getCachedIncrementalResult(sha256: String): Boolean? =
+        readIncrementalResults().takeIf { it.has(sha256) }?.optBoolean(sha256)
+
+    private fun cacheIncrementalResult(sha256: String, applicable: Boolean) {
+        val results = readIncrementalResults().put(sha256, applicable)
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+            .putString(PREF_INCREMENTAL_CHECK_FINGERPRINT, Build.FINGERPRINT)
+            .putString(PREF_INCREMENTAL_CHECK_RESULTS, results.toString())
+            .apply()
+    }
+
+    private fun readIncrementalResults(): JSONObject {
+        val prefs = PreferenceManager.getDefaultSharedPreferences(context)
+        if (prefs.getString(PREF_INCREMENTAL_CHECK_FINGERPRINT, null) != Build.FINGERPRINT) {
+            return JSONObject()
+        }
+        return try {
+            JSONObject(prefs.getString(PREF_INCREMENTAL_CHECK_RESULTS, null) ?: "{}")
+        } catch (e: JSONException) {
+            JSONObject()
         }
     }
 
@@ -178,5 +220,10 @@ class UpdatesRepository(
         }
 
         return true
+    }
+
+    private companion object {
+        const val PREF_INCREMENTAL_CHECK_FINGERPRINT = "incremental_check_fingerprint"
+        const val PREF_INCREMENTAL_CHECK_RESULTS = "incremental_check_results"
     }
 }
