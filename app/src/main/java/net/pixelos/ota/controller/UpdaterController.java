@@ -34,6 +34,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -62,7 +65,10 @@ public class UpdaterController {
     private static final String PREF_FAILED_INCREMENTAL_IDS = "failed_incremental_ids";
 
     private int mActiveDownloads = 0;
-    private final Set<String> mVerifyingUpdates = new HashSet<>();
+    private final Set<String> mVerifyingUpdates = ConcurrentHashMap.newKeySet();
+    private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
+    private final ExecutorService mVerifyExecutor = Executors.newSingleThreadExecutor();
+    private final CountDownLatch mInitializedLatch = new CountDownLatch(1);
 
     public static synchronized UpdaterController getInstance(Context context) {
         if (sUpdaterController == null) {
@@ -83,12 +89,24 @@ public class UpdaterController {
         mWakeLock.setReferenceCounted(false);
         mContext = context.getApplicationContext();
 
-        new Thread(() -> {
-            Utils.cleanupDownloadsDir(context, userPreferencesRepository);
-            for (Update update : mUpdatesLocalDataSource.getUpdates()) {
-                addUpdate(update, false);
+        mIoExecutor.execute(() -> {
+            try {
+                Utils.cleanupDownloadsDir(context, userPreferencesRepository);
+                for (Update update : mUpdatesLocalDataSource.getUpdates()) {
+                    addUpdate(update, false);
+                }
+            } finally {
+                mInitializedLatch.countDown();
             }
-        }).start();
+        });
+    }
+
+    void awaitInitialized() {
+        try {
+            mInitializedLatch.await();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static class DownloadEntry {
@@ -183,7 +201,7 @@ public class UpdaterController {
                     newUpdate = builder.build();
                     entry.mUpdate = newUpdate;
                 }
-                new Thread(() -> mUpdatesLocalDataSource.addUpdate(newUpdate)).start();
+                mIoExecutor.execute(() -> mUpdatesLocalDataSource.addUpdate(newUpdate));
                 notifyUpdateChange(downloadId);
             }
 
@@ -280,7 +298,7 @@ public class UpdaterController {
     @SuppressLint("SetWorldReadable")
     private void verifyUpdateAsync(final String downloadId) {
         mVerifyingUpdates.add(downloadId);
-        new Thread(() -> {
+        mVerifyExecutor.execute(() -> {
             DownloadEntry entry = mDownloads.get(downloadId);
             if (entry != null) {
                 Update update = entry.mUpdate;
@@ -290,9 +308,10 @@ public class UpdaterController {
                     synchronized (entry) {
                         entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
                     }
-                    mUpdatesLocalDataSource.changeStatus(downloadId, UpdateStatus.VERIFIED);
+                    mIoExecutor.execute(() ->
+                            mUpdatesLocalDataSource.changeStatus(downloadId, UpdateStatus.VERIFIED));
                 } else if (!markIncrementalFailed(downloadId, UpdateStatus.VERIFICATION_FAILED)) {
-                    mUpdatesLocalDataSource.removeUpdate(downloadId);
+                    mIoExecutor.execute(() -> mUpdatesLocalDataSource.removeUpdate(downloadId));
                     synchronized (entry) {
                         entry.mUpdate = entry.mUpdate.toBuilder()
                                 .setProgress(0)
@@ -302,8 +321,10 @@ public class UpdaterController {
                 }
                 mVerifyingUpdates.remove(downloadId);
                 notifyUpdateChange(downloadId);
+            } else {
+                mVerifyingUpdates.remove(downloadId);
             }
-        }).start();
+        });
     }
 
     private boolean verifyPackage(File file) {
@@ -529,13 +550,13 @@ public class UpdaterController {
     }
 
     private void deleteUpdateAsync(final Update update) {
-        new Thread(() -> {
+        mIoExecutor.execute(() -> {
             File file = update.getFile();
             if (file != null && file.exists() && !file.delete()) {
                 Log.e(TAG, "Could not delete " + file.getAbsolutePath());
             }
             mUpdatesLocalDataSource.removeUpdate(update.getDownloadId());
-        }).start();
+        });
     }
 
     public void deleteUpdate(String downloadId) {
@@ -607,6 +628,9 @@ public class UpdaterController {
     }
 
     public Update getUpdate(String downloadId) {
+        if (downloadId == null) {
+            return null;
+        }
         DownloadEntry entry = mDownloads.get(downloadId);
         return entry != null ? entry.mUpdate : null;
     }
@@ -707,14 +731,14 @@ public class UpdaterController {
                 preferences.getStringSet(PREF_FAILED_INCREMENTAL_IDS, Set.of()));
         failedIds.add(downloadId);
         preferences.edit().putStringSet(PREF_FAILED_INCREMENTAL_IDS, failedIds).apply();
-        new Thread(() -> {
+        mIoExecutor.execute(() -> {
             File file = failed.getFile();
             if (file != null) {
                 //noinspection ResultOfMethodCallIgnored
                 file.delete();
             }
             mUpdatesLocalDataSource.changeStatus(downloadId, UpdateStatus.DELETED);
-        }).start();
+        });
         return true;
     }
 

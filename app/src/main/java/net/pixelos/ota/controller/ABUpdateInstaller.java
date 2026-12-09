@@ -370,10 +370,12 @@ class ABUpdateInstaller {
 
         long offset;
         String[] headerKeyValuePairs;
-        try {
-            ZipFile zipFile = new ZipFile(file);
+        try (ZipFile zipFile = new ZipFile(file)) {
             offset = Utils.getZipEntryOffset(zipFile, Constants.AB_PAYLOAD_BIN_PATH);
             ZipEntry payloadPropEntry = zipFile.getEntry(Constants.AB_PAYLOAD_PROPERTIES_PATH);
+            if (payloadPropEntry == null) {
+                throw new IOException("Missing " + Constants.AB_PAYLOAD_PROPERTIES_PATH);
+            }
             try (InputStream is = zipFile.getInputStream(payloadPropEntry);
                  InputStreamReader isr = new InputStreamReader(is);
                  BufferedReader br = new BufferedReader(isr)) {
@@ -381,10 +383,8 @@ class ABUpdateInstaller {
                 for (String line; (line = br.readLine()) != null;) {
                     lines.add(line);
                 }
-                headerKeyValuePairs = new String[lines.size()];
-                headerKeyValuePairs = lines.toArray(headerKeyValuePairs);
+                headerKeyValuePairs = lines.toArray(new String[0]);
             }
-            zipFile.close();
         } catch (IOException | IllegalArgumentException e) {
             Log.e(TAG, "Could not prepare " + file, e);
             mUpdaterController.markInstallationFailed(downloadId);
@@ -407,40 +407,38 @@ class ABUpdateInstaller {
         Update update = mUpdaterController.getUpdate(mDownloadId);
         String downloadUrl = update.getDownloadUrl();
 
-        new Thread(() -> {
-            try {
-                int cleanupResult = cleanupAppliedPayloadWithRetry();
-                if (cleanupResult == UpdateEngine.ErrorCodeConstants.DEVICE_CORRUPTED) {
-                    Log.e(TAG, "Device is corrupted, cannot apply update");
-                    mUpdaterController.markInstallationFailed(downloadId);
-                    mUpdaterController.notifyUpdateChange(downloadId);
-                    return;
-                }
-
-                String[] headerKeyValuePairs = fetchPayloadProperties(downloadUrl,
-                        update.getPayloadPropertiesOffset(),
-                        update.getPayloadPropertiesSize());
-                if (!preallocateStreamingSpace(update, headerKeyValuePairs)) {
-                    mUpdaterController.markInstallationFailed(downloadId);
-                    mUpdaterController.notifyUpdateChange(downloadId);
-                    return;
-                }
-                applyUpdate(downloadUrl, update.getPayloadOffset(),
-                        update.getPayloadSize(), headerKeyValuePairs);
-            } catch (IOException | ServiceSpecificException | IllegalStateException e) {
-                Log.e(TAG, "Could not prepare streaming update", e);
+        try {
+            int cleanupResult = cleanupAppliedPayloadWithRetry();
+            if (cleanupResult == UpdateEngine.ErrorCodeConstants.DEVICE_CORRUPTED) {
+                Log.e(TAG, "Device is corrupted, cannot apply update");
                 mUpdaterController.markInstallationFailed(downloadId);
                 mUpdaterController.notifyUpdateChange(downloadId);
-            } catch (RuntimeException e) {
-                if (!isDeadEngine(e)) {
-                    throw e;
-                }
-                Log.e(TAG, "update_engine died while preparing streaming update", e);
-                resetEngine();
-                mUpdaterController.markInstallationFailed(downloadId);
-                mUpdaterController.notifyUpdateChange(downloadId);
+                return;
             }
-        }, "UpdaterStreamingInstall").start();
+
+            String[] headerKeyValuePairs = fetchPayloadProperties(downloadUrl,
+                    update.getPayloadPropertiesOffset(),
+                    update.getPayloadPropertiesSize());
+            if (!preallocateStreamingSpace(update, headerKeyValuePairs)) {
+                mUpdaterController.markInstallationFailed(downloadId);
+                mUpdaterController.notifyUpdateChange(downloadId);
+                return;
+            }
+            applyUpdate(downloadUrl, update.getPayloadOffset(),
+                    update.getPayloadSize(), headerKeyValuePairs);
+        } catch (IOException | ServiceSpecificException | IllegalStateException e) {
+            Log.e(TAG, "Could not prepare streaming update", e);
+            mUpdaterController.markInstallationFailed(downloadId);
+            mUpdaterController.notifyUpdateChange(downloadId);
+        } catch (RuntimeException e) {
+            if (!isDeadEngine(e)) {
+                throw e;
+            }
+            Log.e(TAG, "update_engine died while preparing streaming update", e);
+            resetEngine();
+            mUpdaterController.markInstallationFailed(downloadId);
+            mUpdaterController.notifyUpdateChange(downloadId);
+        }
     }
 
     private int cleanupAppliedPayloadWithRetry() {

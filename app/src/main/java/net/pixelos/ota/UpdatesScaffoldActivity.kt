@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -126,6 +127,11 @@ private fun UpdatesScaffoldContent(
     val streamUpdatesEnabled by userPreferencesRepository.streamUpdatesFlow.collectAsState(
         initial = true,
     )
+    val meteredNetworkWarning by userPreferencesRepository.meteredNetworkWarningFlow.collectAsState(
+        initial = true,
+    )
+    val latestStreamUpdatesEnabled by rememberUpdatedState(streamUpdatesEnabled)
+    val latestMeteredNetworkWarning by rememberUpdatedState(meteredNetworkWarning)
 
     // Room only keeps persistent statuses; use the controller's live ones.
     val liveUpdates = remember(uiState.updates, updaterController, controllerStateVersion) {
@@ -162,6 +168,8 @@ private fun UpdatesScaffoldContent(
             UpdateActionHandler(
                 activity = activity,
                 updaterController = controller,
+                isStreamUpdatesEnabled = { latestStreamUpdatesEnabled },
+                shouldWarnMeteredNetwork = { latestMeteredNetworkWarning },
                 exportUpdate = { update -> activity.exportUpdate(update) },
                 showDialog = { actionDialogState.value = it },
             )
