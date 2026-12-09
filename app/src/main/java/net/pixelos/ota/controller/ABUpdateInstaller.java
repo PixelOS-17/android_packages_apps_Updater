@@ -244,7 +244,8 @@ class ABUpdateInstaller {
 
     private String[] fetchPayloadProperties(String downloadUrl, long offset, long size)
             throws IOException {
-        SingleRangeHttpFetcher fetcher = new SingleRangeHttpFetcher(downloadUrl);
+        SingleRangeHttpFetcher fetcher = new SingleRangeHttpFetcher(downloadUrl,
+                ((UpdaterApplication) mContext).getHttpClient());
         byte[] data = fetcher.download(offset, size);
         return new String(data, StandardCharsets.UTF_8).split("\n");
     }

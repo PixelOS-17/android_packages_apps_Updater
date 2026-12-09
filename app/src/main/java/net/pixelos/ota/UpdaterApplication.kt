@@ -22,11 +22,21 @@ import net.pixelos.ota.deviceinfo.DeviceInfoUtils
 import net.pixelos.ota.notifications.NotificationHelper
 import net.pixelos.ota.util.BatteryMonitor
 import net.pixelos.ota.util.NetworkMonitor
+import okhttp3.Cache
+import okhttp3.OkHttpClient
+import java.io.File
 
 class UpdaterApplication : Application() {
     private val coroutineScope = MainScope()
     private val database by lazy { UpdatesDatabase.getInstance(applicationContext) }
-    private val networkDataSource by lazy { UpdatesNetworkDataSource(applicationContext) }
+    val httpClient by lazy {
+        OkHttpClient.Builder()
+            .cache(Cache(File(cacheDir, "http_cache"), HTTP_CACHE_SIZE_BYTES))
+            .build()
+    }
+    private val networkDataSource by lazy {
+        UpdatesNetworkDataSource(applicationContext, httpClient)
+    }
     private val localDataSource by lazy { UpdatesLocalDataSource(database.updateDao()) }
 
 
@@ -36,11 +46,12 @@ class UpdaterApplication : Application() {
     val networkMonitor by lazy { NetworkMonitor(applicationContext, coroutineScope) }
     val notificationHelper by lazy { NotificationHelper(applicationContext) }
     val appStateRepository by lazy { AppStateRepository(applicationContext) }
-    val changelogRepository by lazy { ChangelogRepository(applicationContext) }
+    val changelogRepository by lazy { ChangelogRepository(applicationContext, httpClient) }
     val userPreferencesRepository by lazy { UserPreferencesRepository(applicationContext) }
     val updatesRepository by lazy {
         UpdatesRepository(
             context = applicationContext,
+            httpClient = httpClient,
             networkMonitor = networkMonitor,
             notificationHelper = notificationHelper,
             networkDataSource = networkDataSource,
@@ -66,5 +77,9 @@ class UpdaterApplication : Application() {
 
             override val isSpaExpressiveEnabled = true
         })
+    }
+
+    private companion object {
+        const val HTTP_CACHE_SIZE_BYTES = 2L * 1024L * 1024L
     }
 }

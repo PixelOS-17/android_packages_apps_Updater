@@ -10,6 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import net.pixelos.ota.R
 import net.pixelos.ota.deviceinfo.DeviceInfoUtils
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
@@ -22,8 +23,11 @@ sealed interface ChangelogState {
     data object Error : ChangelogState
 }
 
-class ChangelogRepository(private val context: Context) {
-    private val client = OkHttpClient.Builder()
+class ChangelogRepository(
+    private val context: Context,
+    httpClient: OkHttpClient,
+) {
+    private val client = httpClient.newBuilder()
         .callTimeout(10, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
@@ -50,7 +54,11 @@ class ChangelogRepository(private val context: Context) {
             .replace("{device}", device)
         require(url.startsWith("https://")) { "Changelog URL must use HTTPS" }
 
-        val markdown = client.newCall(Request.Builder().url(url).build()).execute().use { response ->
+        val request = Request.Builder()
+            .url(url)
+            .cacheControl(CacheControl.Builder().maxAge(0, TimeUnit.SECONDS).build())
+            .build()
+        val markdown = client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 throw IOException("Unexpected changelog HTTP status: ${response.code}")
             }

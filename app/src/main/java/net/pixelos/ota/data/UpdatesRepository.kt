@@ -27,6 +27,7 @@ import net.pixelos.ota.misc.Constants
 import net.pixelos.ota.misc.Utils
 import net.pixelos.ota.notifications.NotificationHelper
 import net.pixelos.ota.util.NetworkMonitor
+import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -35,6 +36,7 @@ private const val TAG = "UpdatesRepository"
 
 class UpdatesRepository(
     private val context: Context,
+    private val httpClient: OkHttpClient,
     private val networkMonitor: NetworkMonitor,
     private val notificationHelper: NotificationHelper,
     private val networkDataSource: UpdatesNetworkDataSource,
@@ -138,7 +140,7 @@ class UpdatesRepository(
     private fun isIncrementalApplicable(update: NetworkUpdate): Boolean {
         val delta = update.incremental?.firstOrNull() ?: return false
         val ranges = delta.otaPropertyFiles?.parsePackageFileRanges(delta.size) ?: return false
-        val fetcher = SingleRangeHttpFetcher(delta.url)
+        val fetcher = SingleRangeHttpFetcher(delta.url, httpClient)
         return try {
             if (DeviceInfoUtils.isABDevice) {
                 val range = ranges[Constants.AB_PAYLOAD_METADATA_PATH] ?: return false
