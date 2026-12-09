@@ -11,19 +11,24 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.UpdateEngine
+import android.util.Log
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import net.pixelos.ota.data.UserPreferencesRepository
 import net.pixelos.ota.R
 
 class BatteryMonitor(
     private val appContext: Context,
-    coroutineScope: CoroutineScope,
+    private val coroutineScope: CoroutineScope,
     userPreferencesRepository: UserPreferencesRepository,
 ) {
     data class BatteryState(
@@ -47,55 +52,18 @@ class BatteryMonitor(
             ?.let { fromIntent(it) }
             ?: BATTERYLESS_STATE
 
-    // Null on non-AB devices where update_engine is absent.
-    private val updateEngine: UpdateEngine? =
-        if (appContext.resources.getBoolean(R.bool.config_ab_perf_mode)) {
-            try {
-                UpdateEngine()
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
-
     private val abPerfMode = userPreferencesRepository.abPerfModeFlow
-        .onEach {
-            try {
-                updateEngine?.setPerformanceMode(currentBatteryState.isAcCharging || it)
-            } catch (_: Throwable) {
-                // Ignored
-            }
-        }
-        .stateIn(
-            scope = coroutineScope,
-            started = SharingStarted.Eagerly,
-            initialValue = true,
-        )
 
     val batteryState: SharedFlow<BatteryState> = callbackFlow {
-        var previousState = currentBatteryState
-
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                val state = fromIntent(intent)
-                // On AC, maximize background updates; otherwise respect the user preference.
-                // Guard on isAcCharging change to avoid redundant IPC on every battery level tick.
-                if (state.isAcCharging != previousState.isAcCharging) {
-                    try {
-                        updateEngine?.setPerformanceMode(state.isAcCharging || abPerfMode.value)
-                    } catch (_: Throwable) {
-                        // Ignored
-                    }
-                }
-                previousState = state
-                trySend(state)
+                trySend(fromIntent(intent))
             }
         }
 
         appContext.registerReceiver(receiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
 
-        trySend(previousState)
+        trySend(currentBatteryState)
 
         awaitClose {
             appContext.unregisterReceiver(receiver)
@@ -105,6 +73,42 @@ class BatteryMonitor(
         started = SharingStarted.WhileSubscribed(),
         initialValue = currentBatteryState
     )
+
+    private var installMonitorJob: Job? = null
+    private var installEngine: UpdateEngine? = null
+
+    @Synchronized
+    fun setInstallEngine(engine: UpdateEngine?) {
+        if (installEngine === engine || !appContext.resources.getBoolean(R.bool.config_ab_perf_mode)) {
+            return
+        }
+        installMonitorJob?.cancel()
+        installEngine?.let { setPerformanceMode(it, false) }
+        installEngine = engine
+        if (engine == null) {
+            installMonitorJob = null
+            return
+        }
+
+        installMonitorJob = coroutineScope.launch {
+            batteryState.combine(abPerfMode) { battery, enabled -> battery.isAcCharging || enabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    // Serialize the final reset with any in-flight AC or preference change.
+                    synchronized(this@BatteryMonitor) {
+                        if (isActive) setPerformanceMode(engine, enabled)
+                    }
+                }
+        }
+    }
+
+    private fun setPerformanceMode(engine: UpdateEngine, enabled: Boolean) {
+        try {
+            engine.setPerformanceMode(enabled)
+        } catch (e: RuntimeException) {
+            Log.w("BatteryMonitor", "Could not set performance mode", e)
+        }
+    }
 
     companion object {
         private val BATTERYLESS_STATE =

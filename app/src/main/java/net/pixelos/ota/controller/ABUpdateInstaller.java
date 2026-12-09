@@ -99,6 +99,9 @@ class ABUpdateInstaller {
                     // Binding replays the last active phase even while processing is suspended.
                     UpdateStatus phase = isInstallingUpdateSuspended(mContext)
                             ? UpdateStatus.INSTALLATION_SUSPENDED : UpdateStatus.INSTALLING;
+                    if (phase == UpdateStatus.INSTALLING) {
+                        setInstallActive(true);
+                    }
                     boolean statusChanged = update.getStatus() != phase;
                     if (status == UpdateEngine.UpdateStatusConstants.DOWNLOADING) {
                         mProgress = Math.round(percent * 100);
@@ -166,7 +169,7 @@ class ABUpdateInstaller {
                     mUpdaterController.notifyUpdateChange(downloadId);
                 }
             } else {
-                releaseWakeLock();
+                setInstallActive(false);
             }
         }
     };
@@ -200,18 +203,6 @@ class ABUpdateInstaller {
                 || userPreferenceEnabled;
     }
 
-    private void applyPerformanceMode(boolean enable) {
-        UpdateEngine engine = getEngine();
-        if (engine == null) {
-            return;
-        }
-        try {
-            engine.setPerformanceMode(enable);
-        } catch (Throwable e) {
-            Log.w(TAG, "Could not set performance mode", e);
-        }
-    }
-
     private String[] buildPayloadHeaders(String[] payloadProperties, boolean perfMode) {
         List<String> headers = new ArrayList<>(Arrays.asList(payloadProperties));
         if (perfMode) {
@@ -232,6 +223,16 @@ class ABUpdateInstaller {
         if (mWakeLock.isHeld()) {
             mWakeLock.release();
         }
+    }
+
+    private void setInstallActive(boolean active) {
+        if (active) {
+            acquireWakeLock();
+        } else {
+            releaseWakeLock();
+        }
+        ((UpdaterApplication) mContext).getBatteryMonitor()
+                .setInstallEngine(active ? getBoundEngine() : null);
     }
 
     private static boolean isDeadEngine(RuntimeException e) {
@@ -529,7 +530,6 @@ class ABUpdateInstaller {
 
         boolean perfMode = shouldEnablePerformanceMode(
                 mUserPreferencesRepository.getAbPerfModeBlocking());
-        applyPerformanceMode(perfMode);
 
         String[] headers = buildPayloadHeaders(headerKeyValuePairs, perfMode);
 
@@ -593,8 +593,6 @@ class ABUpdateInstaller {
         }
         mDownloadId = installingId;
 
-        applyPerformanceMode(shouldEnablePerformanceMode(
-                mUserPreferencesRepository.getAbPerfModeBlocking()));
         boolean suspended = isInstallingUpdateSuspended(mContext);
         if (!suspended) {
             acquireWakeLock();
@@ -606,13 +604,13 @@ class ABUpdateInstaller {
         if (!bindEngine()) {
             Log.e(TAG, "Could not bind");
             if (!suspended) {
-                releaseWakeLock();
+                setInstallActive(false);
             }
         }
     }
 
     private void installationDone(boolean needsReboot) {
-        releaseWakeLock();
+        setInstallActive(false);
         unbindEngine();
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
@@ -675,7 +673,7 @@ class ABUpdateInstaller {
             Log.w(TAG, "update_engine died during suspend", e);
             return;
         }
-        releaseWakeLock();
+        setInstallActive(false);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(PREF_INSTALLING_SUSPENDED_AB_ID, mDownloadId)
@@ -710,7 +708,7 @@ class ABUpdateInstaller {
             Log.w(TAG, "update_engine died during resume", e);
             return;
         }
-        acquireWakeLock();
+        setInstallActive(true);
 
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
