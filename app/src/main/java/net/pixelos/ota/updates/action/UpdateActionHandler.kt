@@ -24,6 +24,8 @@ import java.time.format.FormatStyle
 class UpdateActionHandler(
     private val activity: Activity,
     private val updaterController: UpdaterController,
+    private val isStreamUpdatesEnabled: () -> Boolean,
+    private val shouldWarnMeteredNetwork: () -> Boolean,
     private val exportUpdate: (Update) -> Unit,
     private val showDialog: (AlertDialogState) -> Unit,
 ) {
@@ -31,7 +33,6 @@ class UpdateActionHandler(
     private val application = activity.application as UpdaterApplication
     private val batteryMonitor = application.batteryMonitor
     private val networkMonitor = application.networkMonitor
-    private val userPreferencesRepository = application.userPreferencesRepository
 
     fun perform(action: UpdateAction, update: Update) {
         val downloadId = update.downloadId
@@ -95,11 +96,7 @@ class UpdateActionHandler(
                 }
 
                 val confirmInstall = { showInstallConfirmation(update) }
-                if (InstallUtils.canStreamUpdate(
-                        update,
-                        userPreferencesRepository.getStreamUpdatesBlocking(),
-                    )
-                ) {
+                if (InstallUtils.canStreamUpdate(update, isStreamUpdatesEnabled())) {
                     runDownloadWithMeteredWarning(confirmInstall)
                 } else {
                     confirmInstall()
@@ -179,8 +176,7 @@ class UpdateActionHandler(
     }
 
     private fun runDownloadWithMeteredWarning(downloadAction: () -> Unit) {
-        val warn = userPreferencesRepository.getMeteredNetworkWarningBlocking()
-        if (!(networkMonitor.currentNetworkState.isMetered && warn)) {
+        if (!(networkMonitor.currentNetworkState.isMetered && shouldWarnMeteredNetwork())) {
             downloadAction()
             return
         }
