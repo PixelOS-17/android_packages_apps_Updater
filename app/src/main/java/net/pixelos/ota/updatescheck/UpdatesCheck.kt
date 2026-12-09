@@ -15,7 +15,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 
-private const val MIN_CHECKING_DURATION_MILLIS = 2_000L
+private const val MIN_CHECKING_DURATION_MILLIS = 600L
 
 sealed interface UpdatesCheckState {
     data object Idle : UpdatesCheckState
