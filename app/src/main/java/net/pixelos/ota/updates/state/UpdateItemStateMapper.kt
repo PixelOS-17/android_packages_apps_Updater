@@ -229,7 +229,9 @@ class UpdateItemStateMapper(
             secondary = buttonActions.secondary,
             overflow = buildList {
                 if (state.canExport) {
-                    add(action(UpdateActionType.EXPORT, enabled = !state.isBusy))
+                    val exportEnabled = state.phase == UpdateOperationPhase.WAITING_FOR_REBOOT ||
+                            !state.isBusy
+                    add(action(UpdateActionType.EXPORT, enabled = exportEnabled))
                 }
                 if (state.canDelete) {
                     add(action(type = UpdateActionType.DELETE, enabled = !state.isBusy))

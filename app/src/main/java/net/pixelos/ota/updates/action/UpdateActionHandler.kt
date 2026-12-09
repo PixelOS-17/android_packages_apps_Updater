@@ -37,9 +37,20 @@ class UpdateActionHandler(
     fun perform(action: UpdateAction, update: Update) {
         val downloadId = update.downloadId
         when (action.type) {
-            UpdateActionType.START_DOWNLOAD -> runWithActiveDownloadWarning(update) {
-                runDownloadWithMeteredWarning {
-                    updaterController.startDownload(downloadId)
+            UpdateActionType.START_DOWNLOAD -> {
+                if (DeviceInfoUtils.isABDevice && !checkInstallPreconditions(update)) {
+                    return
+                }
+                runWithActiveDownloadWarning(update) {
+                    runDownloadWithMeteredWarning {
+                        if (DeviceInfoUtils.isABDevice) {
+                            showInstallConfirmation(update) {
+                                updaterController.startDownload(downloadId)
+                            }
+                        } else {
+                            updaterController.startDownload(downloadId)
+                        }
+                    }
                 }
             }
 
@@ -61,37 +72,7 @@ class UpdateActionHandler(
             )
 
             UpdateActionType.START_INSTALL -> {
-                if (!InstallUtils.canInstall(update)) {
-                    return
-                }
-
-                if (!batteryMonitor.currentBatteryState.isLevelOk) {
-                    showDialog(
-                        AlertDialogState(
-                            title = activity.getString(R.string.dialog_battery_low_title),
-                            text = AnnotatedString(
-                                activity.getString(
-                                    R.string.dialog_battery_low_message_pct,
-                                    BatteryState.MIN_BATT_PCT_DISCHARGING,
-                                    BatteryState.MIN_BATT_PCT_CHARGING,
-                                )
-                            ),
-                        )
-                    )
-                    return
-                }
-
-                if (InstallUtils.isScratchMounted()) {
-                    showDialog(
-                        AlertDialogState(
-                            title = activity.getString(R.string.dialog_scratch_mounted_title),
-                            text = AnnotatedString(
-                                activity.getString(
-                                    R.string.dialog_scratch_mounted_message,
-                                )
-                            ),
-                        )
-                    )
+                if (!checkInstallPreconditions(update)) {
                     return
                 }
 
@@ -188,7 +169,48 @@ class UpdateActionHandler(
         )
     }
 
-    private fun showInstallConfirmation(update: Update) {
+    private fun checkInstallPreconditions(update: Update): Boolean {
+        if (!InstallUtils.canInstall(update)) {
+            return false
+        }
+
+        if (!batteryMonitor.currentBatteryState.isLevelOk) {
+            showDialog(
+                AlertDialogState(
+                    title = activity.getString(R.string.dialog_battery_low_title),
+                    text = AnnotatedString(
+                        activity.getString(
+                            R.string.dialog_battery_low_message_pct,
+                            BatteryState.MIN_BATT_PCT_DISCHARGING,
+                            BatteryState.MIN_BATT_PCT_CHARGING,
+                        )
+                    ),
+                )
+            )
+            return false
+        }
+
+        if (InstallUtils.isScratchMounted()) {
+            showDialog(
+                AlertDialogState(
+                    title = activity.getString(R.string.dialog_scratch_mounted_title),
+                    text = AnnotatedString(
+                        activity.getString(
+                            R.string.dialog_scratch_mounted_message,
+                        )
+                    ),
+                )
+            )
+            return false
+        }
+
+        return true
+    }
+
+    private fun showInstallConfirmation(
+        update: Update,
+        onConfirm: () -> Unit = { Utils.triggerUpdate(activity, update.downloadId) },
+    ) {
         val messageRes = if (DeviceInfoUtils.isABDevice) {
             R.string.apply_update_dialog_message_ab
         } else {
@@ -214,7 +236,7 @@ class UpdateActionHandler(
                         activity.getString(android.R.string.ok),
                     )
                 ),
-                onConfirm = { Utils.triggerUpdate(activity, update.downloadId) },
+                onConfirm = onConfirm,
                 showDismiss = true,
             )
         )

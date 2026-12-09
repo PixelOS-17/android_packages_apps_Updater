@@ -20,9 +20,11 @@ import net.pixelos.ota.data.UpdateStatus;
 import net.pixelos.ota.data.UserPreferencesRepository;
 import net.pixelos.ota.data.source.local.UpdatesLocalDataSource;
 import net.pixelos.ota.data.source.local.UpdatesDatabase;
+import net.pixelos.ota.deviceinfo.DeviceInfoUtils;
 import net.pixelos.ota.download.DownloadClient;
 import net.pixelos.ota.misc.Constants;
 import net.pixelos.ota.misc.Utils;
+import net.pixelos.ota.util.InstallUtils;
 
 import java.io.File;
 import java.io.IOException;
@@ -295,6 +297,16 @@ public class UpdaterController {
         };
     }
 
+    private boolean shouldAutoInstall(Update update) {
+        return DeviceInfoUtils.isABDevice()
+                && !Update.LOCAL_ID.equals(update.getDownloadId())
+                && InstallUtils.canInstall(update)
+                && !isInstallingUpdate()
+                && !InstallUtils.isScratchMounted()
+                && ((UpdaterApplication) mContext).getBatteryMonitor()
+                        .getCurrentBatteryState().isLevelOk();
+    }
+
     @SuppressLint("SetWorldReadable")
     private void verifyUpdateAsync(final String downloadId) {
         mVerifyingUpdates.add(downloadId);
@@ -303,13 +315,17 @@ public class UpdaterController {
             if (entry != null) {
                 Update update = entry.mUpdate;
                 File file = update.getFile();
+                boolean autoInstall = false;
                 if (file.exists() && verifyPackage(file)) {
                     file.setReadable(true, false);
+                    Update verified;
                     synchronized (entry) {
-                        entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+                        verified = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+                        entry.mUpdate = verified;
                     }
                     mIoExecutor.execute(() ->
                             mUpdatesLocalDataSource.changeStatus(downloadId, UpdateStatus.VERIFIED));
+                    autoInstall = shouldAutoInstall(verified);
                 } else if (!markIncrementalFailed(downloadId, UpdateStatus.VERIFICATION_FAILED)) {
                     mIoExecutor.execute(() -> mUpdatesLocalDataSource.removeUpdate(downloadId));
                     synchronized (entry) {
@@ -320,7 +336,16 @@ public class UpdaterController {
                     }
                 }
                 mVerifyingUpdates.remove(downloadId);
-                notifyUpdateChange(downloadId);
+                if (autoInstall) {
+                    try {
+                        Utils.triggerUpdate(mContext, downloadId);
+                    } catch (IllegalStateException e) {
+                        Log.e(TAG, "Could not auto-start update install", e);
+                        notifyUpdateChange(downloadId);
+                    }
+                } else {
+                    notifyUpdateChange(downloadId);
+                }
             } else {
                 mVerifyingUpdates.remove(downloadId);
             }
