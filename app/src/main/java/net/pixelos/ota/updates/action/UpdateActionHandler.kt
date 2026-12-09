@@ -77,7 +77,7 @@ class UpdateActionHandler(
                 }
 
                 val confirmInstall = { showInstallConfirmation(update) }
-                if (InstallUtils.canStreamUpdate(update, isStreamUpdatesEnabled())) {
+                if (updaterController.canStreamUpdate(update, isStreamUpdatesEnabled())) {
                     runDownloadWithMeteredWarning(confirmInstall)
                 } else {
                     confirmInstall()
