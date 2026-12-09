@@ -20,9 +20,11 @@ import net.pixelos.ota.data.UpdateStatus;
 import net.pixelos.ota.data.UserPreferencesRepository;
 import net.pixelos.ota.data.source.local.UpdatesLocalDataSource;
 import net.pixelos.ota.data.source.local.UpdatesDatabase;
+import net.pixelos.ota.deviceinfo.DeviceInfoUtils;
 import net.pixelos.ota.download.DownloadClient;
 import net.pixelos.ota.misc.Constants;
 import net.pixelos.ota.misc.Utils;
+import net.pixelos.ota.util.InstallUtils;
 
 import java.io.File;
 import java.io.IOException;
@@ -54,6 +56,7 @@ public class UpdaterController {
     private static UpdaterController sUpdaterController;
 
     private static final int MAX_REPORT_INTERVAL_MS = 1000;
+    private static final long INSTALL_START_WAKE_LOCK_TIMEOUT_MS = 10_000;
 
     private final Context mContext;
     private final UpdatesLocalDataSource mUpdatesLocalDataSource;
@@ -152,7 +155,7 @@ public class UpdaterController {
     }
 
     private void tryReleaseWakelock() {
-        if (!hasActiveDownloads()) {
+        if (!hasActiveDownloads() && !isVerifyingUpdate()) {
             mWakeLock.release();
         }
     }
@@ -216,7 +219,6 @@ public class UpdaterController {
                     removeDownloadClient(entry);
                     verifyUpdateAsync(downloadId);
                     notifyUpdateChange(downloadId);
-                    tryReleaseWakelock();
                 }
             }
 
@@ -295,23 +297,39 @@ public class UpdaterController {
         };
     }
 
-    @SuppressLint("SetWorldReadable")
+    private boolean shouldAutoInstall(Update update) {
+        return DeviceInfoUtils.isABDevice()
+                && !Update.LOCAL_ID.equals(update.getDownloadId())
+                && InstallUtils.canInstall(update)
+                && !isInstallingUpdate()
+                && !InstallUtils.isScratchMounted()
+                && ((UpdaterApplication) mContext).getBatteryMonitor()
+                        .getCurrentBatteryState().isLevelOk();
+    }
+
+    @SuppressLint({"SetWorldReadable", "WakelockTimeout"})
     private void verifyUpdateAsync(final String downloadId) {
         mVerifyingUpdates.add(downloadId);
+        mWakeLock.acquire();
         mVerifyExecutor.execute(() -> {
             DownloadEntry entry = mDownloads.get(downloadId);
             if (entry == null) {
                 mVerifyingUpdates.remove(downloadId);
+                tryReleaseWakelock();
                 return;
             }
             File file = entry.mUpdate.getFile();
+            boolean autoInstall = false;
             if (file.exists() && verifyPackage(file)) {
                 file.setReadable(true, false);
+                Update verified;
                 synchronized (entry) {
-                    entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+                    verified = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+                    entry.mUpdate = verified;
                 }
                 mIoExecutor.execute(() ->
                         mUpdatesLocalDataSource.changeStatus(downloadId, UpdateStatus.VERIFIED));
+                autoInstall = shouldAutoInstall(verified);
             } else if (!markIncrementalFailed(downloadId, UpdateStatus.VERIFICATION_FAILED)) {
                 mIoExecutor.execute(() -> mUpdatesLocalDataSource.removeUpdate(downloadId));
                 synchronized (entry) {
@@ -322,7 +340,20 @@ public class UpdaterController {
                 }
             }
             mVerifyingUpdates.remove(downloadId);
+            if (autoInstall) {
+                try {
+                    Utils.triggerUpdate(mContext, downloadId);
+                    if (!hasActiveDownloads() && !isVerifyingUpdate()) {
+                        // Stay awake until ABUpdateInstaller holds its own wake lock.
+                        mWakeLock.acquire(INSTALL_START_WAKE_LOCK_TIMEOUT_MS);
+                    }
+                    return;
+                } catch (IllegalStateException e) {
+                    Log.e(TAG, "Could not auto-start update install", e);
+                }
+            }
             notifyUpdateChange(downloadId);
+            tryReleaseWakelock();
         });
     }
 
