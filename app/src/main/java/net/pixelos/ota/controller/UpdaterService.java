@@ -255,6 +255,7 @@ public class UpdaterService extends Service {
         }
         if (!InstallUtils.canInstall(update)) {
             Log.e(TAG, "Update blocked: " + downloadId);
+            mUpdaterController.notifyUpdateChange(downloadId);
             return;
         }
         boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
@@ -296,7 +297,7 @@ public class UpdaterService extends Service {
 
     private void tryStopSelf() {
         if (!mHasClients && mPendingTasks.get() == 0 && !mUpdaterController.hasActiveDownloads() &&
-                !mUpdaterController.isInstallingUpdate()) {
+                !mUpdaterController.isVerifyingUpdate() && !mUpdaterController.isInstallingUpdate()) {
             Log.d(TAG, "Service no longer needed, stopping");
             stopSelf();
         }
@@ -403,6 +404,10 @@ public class UpdaterService extends Service {
                 String text = getString(R.string.verifying_download_notification);
                 mNotificationStyle.bigText(text);
                 mNotificationBuilder.setTicker(text);
+                mNotificationBuilder.setOngoing(true);
+                mNotificationBuilder.setAutoCancel(false);
+                startForeground(NOTIFICATION_ID, mNotificationBuilder.build(),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
                 mNotificationManager.notify(NOTIFICATION_ID, mNotificationBuilder.build());
                 break;
             }
