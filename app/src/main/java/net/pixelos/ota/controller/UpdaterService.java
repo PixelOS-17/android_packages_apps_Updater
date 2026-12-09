@@ -306,13 +306,18 @@ public class UpdaterService extends Service {
                 break;
             }
             case STARTING: {
+                boolean preparingInstall = ABUpdateInstaller.isPreparing();
                 mNotificationBuilder.mActions.clear();
                 mNotificationBuilder.setProgress(0, 0, true);
                 mNotificationStyle.setSummaryText(null);
-                String text = getString(R.string.download_starting_notification);
+                String text = getString(preparingInstall
+                        ? R.string.preparing_update_title
+                        : R.string.download_starting_notification);
                 mNotificationStyle.bigText(text);
                 mNotificationBuilder.setStyle(mNotificationStyle);
-                mNotificationBuilder.setSmallIcon(android.R.drawable.stat_sys_download);
+                mNotificationBuilder.setSmallIcon(preparingInstall
+                        ? R.drawable.ic_notification
+                        : android.R.drawable.stat_sys_download);
                 mNotificationBuilder.setTicker(text);
                 mNotificationBuilder.setOngoing(true);
                 mNotificationBuilder.setAutoCancel(false);
@@ -484,7 +489,7 @@ public class UpdaterService extends Service {
             case INSTALLATION_SUSPENDED: {
                 stopForeground(STOP_FOREGROUND_DETACH);
                 // In case we pause before the first progress update
-                mNotificationBuilder.setProgress(100, update.getProgress(), false);
+                mNotificationBuilder.setProgress(100, update.getInstallProgress(), false);
                 mNotificationBuilder.mActions.clear();
                 String text = getString(R.string.installation_suspended_notification);
                 mNotificationStyle.bigText(text);
@@ -525,9 +530,11 @@ public class UpdaterService extends Service {
         mNotificationStyle.setSummaryText(percent);
         boolean notAB = UpdateInstaller.isInstalling();
         mNotificationStyle.bigText(notAB ? getString(R.string.dialog_prepare_zip_message) :
+                update.isVerifying() ?
+                        getString(R.string.verifying_download_notification) :
                 update.isFinalizing() ?
                         getString(R.string.finalizing_package) :
-                        getString(R.string.preparing_ota_first_boot));
+                        getString(R.string.installing_update));
         mNotificationManager.notify(NOTIFICATION_ID, mNotificationBuilder.build());
     }
 

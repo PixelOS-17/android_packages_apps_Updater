@@ -32,7 +32,7 @@
     <string name="download_switch_confirm_title">Pause active download?</string>
     <string name="download_switch_confirm_message">Another update is currently downloading. Starting this one will pause the other.</string>
     <string name="update_failed_notification">Update failed</string>
-    <string name="installation_suspended_notification">Installation suspended</string>
+    <string name="installation_suspended_notification">Installation paused</string>
 
     <string name="new_updates_found_title">New updates</string>
     <string name="new_updates_found_summary">Tap to view available updates</string>
@@ -43,7 +43,6 @@
     <string name="installing_update_error">Install error</string>
     <string name="installing_update_finished">Update pending reboot</string>
     <string name="finalizing_package">Finalizing package installation</string>
-    <string name="preparing_ota_first_boot">Preparing for first boot</string>
     <string name="dialog_prepare_zip_message">Preliminary update preparation</string>
     <string name="dialog_battery_low_title">Low battery</string>
     <string name="dialog_battery_low_message_pct">The battery level is too low, you need at least <xliff:g id="percent_discharging">%1$d</xliff:g>%% of the battery to continue, <xliff:g id="percent_charging">%2$d</xliff:g>%% if charging.</string>
@@ -73,6 +72,11 @@
     <string name="update_paused_title">System update paused</string>
     <string name="action_download_install">Download and install</string>
     <string name="downloading_installing_caption">Downloading and installing update</string>
+    <string name="installing_progress_caption">Installing update • <xliff:g id="percent" example="42%">%1$s</xliff:g></string>
+    <string name="streaming_progress_caption">Downloading and installing • <xliff:g id="percent" example="42%">%1$s</xliff:g></string>
+    <string name="verifying_progress_caption">Verifying update • <xliff:g id="percent" example="42%">%1$s</xliff:g></string>
+    <string name="finalizing_progress_caption">Finalizing update • <xliff:g id="percent" example="42%">%1$s</xliff:g></string>
+    <string name="installation_paused_progress_caption">Installation paused • <xliff:g id="percent" example="42%">%1$s</xliff:g></string>
     <string name="metered_warning_footnote">Downloading updates over a mobile network or metered Wi-Fi may cause additional charges.</string>
     <string name="changelog_loading">Loading recent changes…</string>
     <string name="changelog_failed">Recent changes are temporarily unavailable.</string>
