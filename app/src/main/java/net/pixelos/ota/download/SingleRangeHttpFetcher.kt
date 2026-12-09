@@ -12,9 +12,13 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.util.concurrent.TimeUnit
 
-class SingleRangeHttpFetcher(private val url: String) {
+class SingleRangeHttpFetcher(
+    private val url: String,
+    httpClient: OkHttpClient,
+) {
 
-    private val client = OkHttpClient.Builder()
+    private val client = httpClient.newBuilder()
+        .cache(null)
         .callTimeout(10, TimeUnit.SECONDS)
         .build()
 

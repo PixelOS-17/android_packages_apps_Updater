@@ -6,6 +6,7 @@ package net.pixelos.ota.data.source.network
 
 import android.content.Context
 import kotlinx.serialization.json.Json
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import net.pixelos.ota.R
@@ -13,7 +14,10 @@ import net.pixelos.ota.deviceinfo.DeviceInfoUtils
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-class UpdatesNetworkDataSource(private val context: Context) {
+class UpdatesNetworkDataSource(
+    private val context: Context,
+    httpClient: OkHttpClient,
+) {
     private val serverUrl: String
         get() {
             val base = context.getString(R.string.updater_server_url)
@@ -34,7 +38,7 @@ class UpdatesNetworkDataSource(private val context: Context) {
                 .replace("{branch}", DeviceInfoUtils.otaBranch)
         }
 
-    private val client = OkHttpClient.Builder()
+    private val client = httpClient.newBuilder()
         .callTimeout(10, TimeUnit.SECONDS)
         .followRedirects(false)
         .build()
@@ -42,6 +46,7 @@ class UpdatesNetworkDataSource(private val context: Context) {
     fun fetchUpdates(): List<NetworkUpdate> {
         val request = Request.Builder()
             .url(serverUrl)
+            .cacheControl(CacheControl.Builder().maxAge(0, TimeUnit.SECONDS).build())
             .build()
 
         val responseBody = client.newCall(request).execute().use { response ->
