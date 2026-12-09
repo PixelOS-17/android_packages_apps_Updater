@@ -32,6 +32,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -271,9 +272,22 @@ class ABUpdateInstaller {
 
         new Thread(() -> {
             try {
+                int cleanupResult = mUpdateEngine.cleanupAppliedPayload();
+                if (cleanupResult == UpdateEngine.ErrorCodeConstants.DEVICE_CORRUPTED) {
+                    Log.e(TAG, "Device is corrupted, cannot apply update");
+                    mUpdaterController.markInstallationFailed(downloadId);
+                    mUpdaterController.notifyUpdateChange(downloadId);
+                    return;
+                }
+
                 String[] headerKeyValuePairs = fetchPayloadProperties(downloadUrl,
                         update.getPayloadPropertiesOffset(),
                         update.getPayloadPropertiesSize());
+                if (!preallocateStreamingSpace(update, headerKeyValuePairs)) {
+                    mUpdaterController.markInstallationFailed(downloadId);
+                    mUpdaterController.notifyUpdateChange(downloadId);
+                    return;
+                }
                 applyUpdate(downloadUrl, update.getPayloadOffset(),
                         update.getPayloadSize(), headerKeyValuePairs);
             } catch (IOException | ServiceSpecificException e) {
@@ -282,6 +296,35 @@ class ABUpdateInstaller {
                 mUpdaterController.notifyUpdateChange(downloadId);
             }
         }, "UpdaterStreamingInstall").start();
+    }
+
+    @SuppressLint("SetWorldReadable")
+    private boolean preallocateStreamingSpace(Update update, String[] payloadProperties)
+            throws IOException {
+        Long metadataOffset = update.getPayloadMetadataOffset();
+        Long metadataSize = update.getPayloadMetadataSize();
+        if (metadataOffset == null || metadataSize == null) {
+            return true;
+        }
+        SingleRangeHttpFetcher fetcher = new SingleRangeHttpFetcher(update.getDownloadUrl(),
+                ((UpdaterApplication) mContext).getHttpClient());
+        byte[] metadataBytes = fetcher.download(metadataOffset, metadataSize);
+        File metadataFile = new File(Utils.getDownloadPath(mContext),
+                update.getDownloadId() + ".metadata");
+        try {
+            Files.write(metadataFile.toPath(), metadataBytes);
+            metadataFile.setReadable(true, false);
+            UpdateEngine.AllocateSpaceResult result = mUpdateEngine.allocateSpace(
+                    metadataFile.getAbsolutePath(), payloadProperties);
+            if (result.getErrorCode() == UpdateEngine.ErrorCodeConstants.NOT_ENOUGH_SPACE) {
+                Log.e(TAG, "Not enough space for streaming update, required bytes="
+                        + result.getFreeSpaceRequired());
+                return false;
+            }
+            return true;
+        } finally {
+            metadataFile.delete();
+        }
     }
 
     private String[] fetchPayloadProperties(String downloadUrl, long offset, long size)
