@@ -116,13 +116,17 @@ data class UpdateOperationState(
             val isLocal = downloadId == Update.LOCAL_ID
             val isFullyDownloaded = controller.isFullyDownloaded(update)
 
+            val canExport = !isLocal && isFullyDownloaded &&
+                    (phase == UpdateOperationPhase.VERIFIED ||
+                            phase == UpdateOperationPhase.WAITING_FOR_REBOOT)
+
             return UpdateOperationState(
                 phase = phase,
                 isBusy = controller.isBusy,
                 isFullyDownloaded = isLocal || isFullyDownloaded,
                 installBlockedReason = installBlockedReason,
                 canInstall = installBlockedReason == InstallUtils.BlockedReason.NONE,
-                canExport = phase == UpdateOperationPhase.VERIFIED && !isLocal,
+                canExport = canExport,
                 canDelete = canDelete,
             )
         }
