@@ -10,6 +10,7 @@ package net.pixelos.ota.ui
 import android.content.Intent
 import android.text.format.DateFormat
 import android.text.format.DateUtils
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -34,14 +35,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.WavyProgressIndicatorDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -253,7 +256,7 @@ private fun UpdateDetails(
         }
 
         val showsInstallInfo = item.progress == null &&
-                item.actions.primary.type in setOf(
+                item.actions.primary?.type in setOf(
             UpdateActionType.START_DOWNLOAD,
             UpdateActionType.START_INSTALL,
         )
@@ -267,19 +270,21 @@ private fun UpdateDetails(
                 )
             }
 
-            Row(modifier = Modifier.padding(top = 24.dp)) {
-                Icon(
-                    imageVector = Icons.Outlined.Info,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = stringResource(R.string.metered_warning_footnote),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp),
-                )
+            if (item.requiresDownload) {
+                Row(modifier = Modifier.padding(top = 24.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        text = stringResource(R.string.metered_warning_footnote),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                }
             }
         }
     }
@@ -290,42 +295,51 @@ private fun ColumnScope.UpdateProgress(progress: ProgressState) {
     when (progress) {
         is ProgressState.Determinate -> {
             LinearWavyProgressIndicator(
-                progress = { progress.percent / 100f },
+                progress = { (progress.percent / 100f).coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 32.dp),
+                color = if (progress.isPaused) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    WavyProgressIndicatorDefaults.indicatorColor
+                },
+                amplitude = if (progress.isPaused) {
+                    { 0f }
+                } else {
+                    WavyProgressIndicatorDefaults.indicatorAmplitude
+                },
+                waveSpeed = if (progress.isPaused) {
+                    0.dp
+                } else {
+                    WavyProgressIndicatorDefaults.LinearDeterminateWavelength
+                },
             )
-            val caption = listOf(progress.downloadedSize, progress.eta)
-                .filter { it.isNotEmpty() }
-                .joinToString(" • ")
-            if (caption.isNotEmpty()) {
-                Text(
-                    text = caption,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(top = 12.dp),
-                )
-            }
+            ProgressCaption(progress.caption)
         }
 
-        ProgressState.Indeterminate -> {
+        is ProgressState.Indeterminate -> {
             LinearWavyProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 32.dp),
             )
-            Text(
-                text = stringResource(R.string.downloading_installing_caption),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .padding(top = 12.dp),
-            )
+            ProgressCaption(progress.caption)
         }
     }
+}
+
+@Composable
+private fun ColumnScope.ProgressCaption(caption: String) {
+    if (caption.isEmpty()) return
+    Text(
+        text = caption,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier
+            .align(Alignment.CenterHorizontally)
+            .padding(top = 12.dp),
+    )
 }
 
 @Composable
@@ -334,44 +348,93 @@ private fun UpdateActionButtons(
     onAction: (UpdateAction) -> Unit,
 ) {
     val context = LocalContext.current
-    val primary = item.actions.primary
+    val primary = item.actions.primary ?: return
     val primaryLabel = when (primary.type) {
-        UpdateActionType.START_DOWNLOAD -> stringResource(R.string.action_download_install)
+        UpdateActionType.START_DOWNLOAD -> stringResource(
+            if (DeviceInfoUtils.isABDevice) {
+                R.string.action_download_install
+            } else {
+                R.string.action_download
+            }
+        )
+        UpdateActionType.START_INSTALL -> stringResource(
+            if (item.isStreamingInstall) {
+                R.string.action_download_install
+            } else {
+                R.string.action_install
+            }
+        )
         else -> primary.type.title(context)
     }
+    val shape = RoundedCornerShape(ButtonHeight / 2)
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(start = 16.dp, end = 16.dp, bottom = 8.dp, top = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        contentAlignment = Alignment.Center,
     ) {
-        item.actions.secondary?.let { secondary ->
-            TextButton(
-                onClick = { onAction(secondary) },
-                enabled = secondary.enabled,
-            ) {
-                Text(secondary.type.title(context))
-            }
-            Spacer(modifier = Modifier.height(4.dp))
-        }
-
-        Button(
-            onClick = { onAction(primary) },
-            enabled = primary.enabled,
+        Row(
             modifier = Modifier
                 .widthIn(max = ContentMaxWidth)
-                .fillMaxWidth()
-                .height(ButtonHeight),
-            shape = RoundedCornerShape(ButtonHeight / 2),
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = primaryLabel,
-                style = MaterialTheme.typography.titleMedium,
-            )
+            val buttonModifier = Modifier
+                .weight(1f)
+                .height(ButtonHeight)
+
+            item.actions.secondary?.let { secondary ->
+                OutlinedButton(
+                    onClick = { onAction(secondary) },
+                    enabled = secondary.enabled,
+                    modifier = buttonModifier,
+                    shape = shape,
+                ) {
+                    ButtonLabel(secondary.type.title(context))
+                }
+            }
+
+            when (primary.type) {
+                UpdateActionType.PAUSE_DOWNLOAD,
+                UpdateActionType.PAUSE_INSTALL -> FilledTonalButton(
+                    onClick = { onAction(primary) },
+                    enabled = primary.enabled,
+                    modifier = buttonModifier,
+                    shape = shape,
+                ) {
+                    ButtonLabel(primaryLabel)
+                }
+
+                UpdateActionType.CANCEL_INSTALL -> OutlinedButton(
+                    onClick = { onAction(primary) },
+                    enabled = primary.enabled,
+                    modifier = buttonModifier,
+                    shape = shape,
+                ) {
+                    ButtonLabel(primaryLabel)
+                }
+
+                else -> Button(
+                    onClick = { onAction(primary) },
+                    enabled = primary.enabled,
+                    modifier = buttonModifier,
+                    shape = shape,
+                ) {
+                    ButtonLabel(primaryLabel)
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun ButtonLabel(text: String) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleMedium,
+    )
 }
 
 @Composable

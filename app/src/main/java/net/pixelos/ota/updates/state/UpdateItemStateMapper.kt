@@ -8,6 +8,7 @@ package net.pixelos.ota.updates.state
 import android.content.Context
 import android.os.Build
 import android.text.format.Formatter
+import androidx.annotation.StringRes
 import net.pixelos.ota.R
 import net.pixelos.ota.controller.UpdaterController
 import net.pixelos.ota.data.Update
@@ -19,6 +20,7 @@ import net.pixelos.ota.updates.action.UpdateActions
 import net.pixelos.ota.util.InstallUtils
 import net.pixelos.ota.util.NetworkMonitor.NetworkState
 import net.pixelos.ota.util.StringUtil
+import java.text.NumberFormat
 
 class UpdateItemStateMapper(
     private val context: Context,
@@ -33,40 +35,86 @@ class UpdateItemStateMapper(
         val progress = when {
             state.isDownloading -> {
                 if (update.status == UpdateStatus.STARTING) {
-                    ProgressState.Indeterminate
+                    ProgressState.Indeterminate(
+                        caption = context.getString(R.string.download_starting_notification),
+                    )
                 } else {
+                    val eta = update.eta.takeIf { it > 0 }
+                        ?.let { StringUtil.formatETA(context, it * 1000).toString() }
+                        ?: ""
+                    val caption = listOf(downloadedSize(update), eta)
+                        .filter { it.isNotEmpty() }
+                        .joinToString(" • ")
                     ProgressState.Determinate(
                         percent = update.progress.toFloat(),
-                        downloadedSize = downloadedSize(update),
-                        eta = update.eta.takeIf { it > 0 }
-                            ?.let { StringUtil.formatETA(context, it * 1000).toString() }
-                            ?: "",
+                        caption = caption,
                     )
                 }
             }
 
             state.isDownloadPaused -> ProgressState.Determinate(
                 percent = update.progress.toFloat(),
-                downloadedSize = downloadedSize(update),
-                eta = "",
+                caption = downloadedSize(update),
+                isPaused = true,
             )
 
-            state.isVerifying || state.isFinalizing -> ProgressState.Indeterminate
+            state.isVerifying -> ProgressState.Indeterminate(
+                caption = context.getString(R.string.list_verifying_update),
+            )
 
-            state.isInstalling -> ProgressState.Determinate(
+            state.isPreparingInstall -> ProgressState.Indeterminate(
+                caption = context.getString(R.string.preparing_update_title),
+            )
+
+            state.phase == UpdateOperationPhase.INSTALLING_RECOVERY -> ProgressState.Indeterminate(
+                caption = context.getString(R.string.dialog_prepare_zip_message),
+            )
+
+            state.phase == UpdateOperationPhase.INSTALLATION_SUSPENDED -> ProgressState.Determinate(
                 percent = update.installProgress.toFloat(),
-                downloadedSize = "",
-                eta = "",
+                caption = context.getString(
+                    R.string.installation_paused_progress_caption,
+                    formatPercent(update.installProgress),
+                ),
+                isPaused = true,
+            )
+
+            state.isInstallingVerifying -> installProgress(
+                update,
+                progressCaption = R.string.verifying_progress_caption,
+                startingCaption = R.string.list_verifying_update,
+            )
+
+            state.isFinalizing -> installProgress(
+                update,
+                progressCaption = R.string.finalizing_progress_caption,
+                startingCaption = R.string.finalizing_package,
+            )
+
+            state.isInstalling && state.isFullyDownloaded -> installProgress(
+                update,
+                progressCaption = R.string.installing_progress_caption,
+                startingCaption = R.string.installing_update,
+            )
+
+            state.isInstalling -> installProgress(
+                update,
+                progressCaption = R.string.streaming_progress_caption,
+                startingCaption = R.string.downloading_installing_caption,
             )
 
             else -> null
         }
 
         val buttonActions = when (state.phase) {
-            UpdateOperationPhase.DOWNLOADING -> ActionButtons(
-                primary = action(UpdateActionType.PAUSE_DOWNLOAD),
-                secondary = action(UpdateActionType.CANCEL_DOWNLOAD),
-            )
+            UpdateOperationPhase.DOWNLOADING -> if (update.status == UpdateStatus.STARTING) {
+                ActionButtons()
+            } else {
+                ActionButtons(
+                    primary = action(UpdateActionType.PAUSE_DOWNLOAD),
+                    secondary = action(UpdateActionType.CANCEL_DOWNLOAD),
+                )
+            }
 
             UpdateOperationPhase.DOWNLOAD_PAUSED,
             UpdateOperationPhase.DOWNLOAD_ERROR -> ActionButtons(
@@ -77,12 +125,8 @@ class UpdateItemStateMapper(
                 secondary = action(UpdateActionType.CANCEL_DOWNLOAD),
             )
 
-            UpdateOperationPhase.VERIFYING -> ActionButtons(
-                primary = action(
-                    type = UpdateActionType.START_INSTALL,
-                    enabled = false,
-                ),
-            )
+            UpdateOperationPhase.VERIFYING,
+            UpdateOperationPhase.PREPARING_INSTALL -> ActionButtons()
 
             UpdateOperationPhase.VERIFIED -> ActionButtons(
                 primary = when {
@@ -112,6 +156,7 @@ class UpdateItemStateMapper(
             )
 
             UpdateOperationPhase.INSTALLING,
+            UpdateOperationPhase.INSTALLING_VERIFYING,
             UpdateOperationPhase.FINALIZING -> ActionButtons(
                 primary = action(UpdateActionType.PAUSE_INSTALL),
                 secondary = action(UpdateActionType.CANCEL_INSTALL),
@@ -161,6 +206,11 @@ class UpdateItemStateMapper(
                 }
             },
         )
+        val isStreamingInstall = canStreamUpdate &&
+                buttonActions.primary?.type == UpdateActionType.START_INSTALL
+        val requiresDownload = progress == null && !state.isFullyDownloaded &&
+                (buttonActions.primary?.type == UpdateActionType.START_DOWNLOAD ||
+                        isStreamingInstall)
 
         return UpdateItemState(
             downloadId = update.downloadId,
@@ -192,8 +242,26 @@ class UpdateItemStateMapper(
             },
             progress = progress,
             actions = actions,
+            requiresDownload = requiresDownload,
+            isStreamingInstall = isStreamingInstall,
         )
     }
+
+    private fun installProgress(
+        update: Update,
+        @StringRes progressCaption: Int,
+        @StringRes startingCaption: Int,
+    ): ProgressState = if (update.installProgress > 0) {
+        ProgressState.Determinate(
+            percent = update.installProgress.toFloat(),
+            caption = context.getString(progressCaption, formatPercent(update.installProgress)),
+        )
+    } else {
+        ProgressState.Indeterminate(caption = context.getString(startingCaption))
+    }
+
+    private fun formatPercent(progress: Int): String =
+        NumberFormat.getPercentInstance().format(progress / 100f)
 
     private fun downloadedSize(update: Update): String {
         val downloaded = Formatter.formatShortFileSize(context, update.file?.length() ?: 0L)
@@ -203,7 +271,7 @@ class UpdateItemStateMapper(
     }
 
     private data class ActionButtons(
-        val primary: UpdateAction,
+        val primary: UpdateAction? = null,
         val secondary: UpdateAction? = null,
     )
 
