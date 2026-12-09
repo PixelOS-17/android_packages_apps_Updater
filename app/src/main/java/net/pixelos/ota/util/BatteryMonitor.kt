@@ -12,18 +12,20 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.UpdateEngine
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import net.pixelos.ota.data.UserPreferencesRepository
 import net.pixelos.ota.R
 
 class BatteryMonitor(
     private val appContext: Context,
-    coroutineScope: CoroutineScope,
+    private val coroutineScope: CoroutineScope,
     userPreferencesRepository: UserPreferencesRepository,
 ) {
     data class BatteryState(
@@ -105,6 +107,22 @@ class BatteryMonitor(
         started = SharingStarted.WhileSubscribed(),
         initialValue = currentBatteryState
     )
+
+    private var installMonitorJob: Job? = null
+
+    @Synchronized
+    fun setInstallActive(active: Boolean) {
+        if (active) {
+            if (installMonitorJob == null) {
+                installMonitorJob = coroutineScope.launch {
+                    batteryState.collect {}
+                }
+            }
+        } else {
+            installMonitorJob?.cancel()
+            installMonitorJob = null
+        }
+    }
 
     companion object {
         private val BATTERYLESS_STATE =
