@@ -82,6 +82,7 @@ fun SystemUpdateScreen(
     supportingTextIsError: Boolean = false,
     isBusy: Boolean,
     canCheckForUpdates: Boolean,
+    allowNewUpdates: Boolean = true,
     showDeviceInfo: Boolean,
     lastCheckedTimestamp: Long,
     onBackClick: () -> Unit,
@@ -102,7 +103,8 @@ fun SystemUpdateScreen(
         topBar = {
             SystemUpdateTopBar(
                 onBackClick = onBackClick,
-                showCheckAction = !showCheckButton,
+                showCheckAction = allowNewUpdates && !showCheckButton,
+                showLocalUpdateAction = allowNewUpdates,
                 canCheckForUpdates = canCheckForUpdates,
                 onCheckClick = onCheckClick,
                 onLocalUpdateClick = onLocalUpdateClick,
@@ -487,6 +489,7 @@ private fun ScreenHeader(headline: String) {
 private fun SystemUpdateTopBar(
     onBackClick: () -> Unit,
     showCheckAction: Boolean,
+    showLocalUpdateAction: Boolean,
     canCheckForUpdates: Boolean,
     onCheckClick: () -> Unit,
     onLocalUpdateClick: () -> Unit,
@@ -553,13 +556,15 @@ private fun SystemUpdateTopBar(
                         },
                     )
                 }
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.local_update_import)) },
-                    onClick = {
-                        menuExpanded = false
-                        onLocalUpdateClick()
-                    },
-                )
+                if (showLocalUpdateAction) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.local_update_import)) },
+                        onClick = {
+                            menuExpanded = false
+                            onLocalUpdateClick()
+                        },
+                    )
+                }
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.menu_preferences)) },
                     onClick = {

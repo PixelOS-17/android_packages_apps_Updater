@@ -92,6 +92,8 @@ data class UpdateOperationState(
                 controller.isVerifyingUpdate(downloadId) -> UpdateOperationPhase.VERIFYING
                 status == UpdateStatus.VERIFICATION_FAILED -> UpdateOperationPhase.VERIFICATION_FAILED
                 status == UpdateStatus.VERIFIED -> UpdateOperationPhase.VERIFIED
+                status == UpdateStatus.INSTALLATION_CANCELLED && update.hasVerifiedPackage() ->
+                    UpdateOperationPhase.VERIFIED
 
                 controller.isWaitingForReboot(downloadId) -> UpdateOperationPhase.WAITING_FOR_REBOOT
 
@@ -110,14 +112,18 @@ data class UpdateOperationState(
 
                 else -> UpdateOperationPhase.IDLE
             }
+            val hasFailedVerifiedPackage = phase == UpdateOperationPhase.INSTALLATION_FAILED &&
+                    update.hasVerifiedPackage()
             val canDelete = phase == UpdateOperationPhase.VERIFIED ||
-                    phase == UpdateOperationPhase.VERIFICATION_FAILED
+                    phase == UpdateOperationPhase.VERIFICATION_FAILED ||
+                    hasFailedVerifiedPackage
             val installBlockedReason = InstallUtils.getBlockedReason(update)
             val isLocal = downloadId == Update.LOCAL_ID
             val isFullyDownloaded = controller.isFullyDownloaded(update)
 
             val canExport = !isLocal && isFullyDownloaded &&
                     (phase == UpdateOperationPhase.VERIFIED ||
+                            hasFailedVerifiedPackage ||
                             phase == UpdateOperationPhase.WAITING_FOR_REBOOT)
 
             return UpdateOperationState(

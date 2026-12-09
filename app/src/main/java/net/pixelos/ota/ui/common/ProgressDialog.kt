@@ -16,6 +16,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -29,6 +30,7 @@ import net.pixelos.ota.R
 fun ProgressDialog(
     title: String,
     text: String,
+    onCancel: (() -> Unit)? = null,
 ) {
     BasicAlertDialog(onDismissRequest = {}) {
         Surface(
@@ -39,7 +41,7 @@ fun ProgressDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 24.dp, bottom = 24.dp),
+                    .padding(top = 24.dp, bottom = if (onCancel != null) 16.dp else 24.dp),
             ) {
                 Text(
                     text = title,
@@ -62,6 +64,18 @@ fun ProgressDialog(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                if (onCancel != null) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 16.dp, end = 16.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = onCancel) {
+                            Text(text = stringResource(android.R.string.cancel))
+                        }
+                    }
                 }
             }
         }
