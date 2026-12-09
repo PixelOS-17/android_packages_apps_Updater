@@ -29,7 +29,10 @@ class UpdateItemStateMapper(
 
     fun map(update: Update, networkState: NetworkState): UpdateItemState {
         val state = UpdateOperationState.from(updaterController, update)
-        val canStreamUpdate = InstallUtils.canStreamUpdate(update, streamUpdatesEnabled)
+        val canStreamUpdate = InstallUtils.canStreamUpdate(
+            update,
+            streamUpdatesEnabled && !updaterController.isStreamingFallback(update.downloadId),
+        )
 
         val progress = when {
             state.isDownloading -> {

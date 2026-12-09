@@ -258,7 +258,8 @@ public class UpdaterService extends Service {
             return;
         }
         boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
-                mUserPreferencesRepository.getStreamUpdatesBlocking());
+                mUserPreferencesRepository.getStreamUpdatesBlocking()
+                        && !mUpdaterController.isStreamingFallback(downloadId));
         if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
             Log.e(TAG, update.getDownloadId() + " is not verified");
             mUpdaterController.markInstallationFailed(downloadId);
