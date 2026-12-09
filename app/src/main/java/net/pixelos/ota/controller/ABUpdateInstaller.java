@@ -45,6 +45,7 @@ class ABUpdateInstaller {
     private static final String TAG = "ABUpdateInstaller";
 
     private static final String PREF_INSTALLING_AB_ID = "installing_ab_id";
+    private static final String PREF_INSTALLING_AB_STREAMING = "installing_ab_streaming";
     private static final String PREF_INSTALLING_SUSPENDED_AB_ID = "installing_suspended_ab_id";
 
     private static ABUpdateInstaller sInstance = null;
@@ -61,6 +62,7 @@ class ABUpdateInstaller {
     private boolean mBound;
     private volatile boolean mHasSeenActiveStatus;
     private volatile boolean mCancelling;
+    private volatile boolean mIsStreaming;
 
     private boolean mFinalizing;
     private boolean mVerifying;
@@ -144,9 +146,14 @@ class ABUpdateInstaller {
                 return;
             }
             if (errorCode != UpdateEngine.ErrorCodeConstants.SUCCESS) {
+                boolean wasStreaming = mIsStreaming;
                 installationDone(false);
                 String downloadId = mDownloadId;
                 if (downloadId != null) {
+                    if (wasStreaming && isStreamingDownloadError(errorCode)
+                            && mUpdaterController.fallbackToFullDownload(downloadId)) {
+                        return;
+                    }
                     mUpdaterController.markInstallationFailed(downloadId);
                 }
             } else {
@@ -244,6 +251,28 @@ class ABUpdateInstaller {
 
     static boolean isDeadEngine(RuntimeException e) {
         return e.getCause() instanceof DeadObjectException;
+    }
+
+    private static boolean isStreamingDownloadError(int errorCode) {
+        switch (errorCode) {
+            case UpdateEngine.ErrorCodeConstants.DOWNLOAD_TRANSFER_ERROR:
+            case UpdateEngine.ErrorCodeConstants.PAYLOAD_HASH_MISMATCH_ERROR:
+            case UpdateEngine.ErrorCodeConstants.PAYLOAD_SIZE_MISMATCH_ERROR:
+            case UpdateEngine.ErrorCodeConstants.DOWNLOAD_PAYLOAD_VERIFICATION_ERROR:
+            case 20: // kDownloadStateInitializationError
+            case 21: // kDownloadInvalidMetadataMagicString
+            case 23: // kDownloadManifestParseError
+            case 24: // kDownloadMetadataSignatureError
+            case 25: // kDownloadMetadataSignatureVerificationError
+            case 26: // kDownloadMetadataSignatureMismatch
+            case 27: // kDownloadOperationHashVerificationError
+            case 29: // kDownloadOperationHashMismatch
+            case 32: // kDownloadInvalidMetadataSize
+            case 39: // kDownloadMetadataSignatureMissingError
+                return true;
+            default:
+                return false;
+        }
     }
 
     private UpdateEngine getEngine() {
@@ -446,7 +475,10 @@ class ABUpdateInstaller {
                     update.getPayloadSize(), headerKeyValuePairs);
         } catch (IOException e) {
             Log.e(TAG, "Could not prepare streaming update", e);
-            failPreparing(downloadId);
+            clearPreparing(downloadId);
+            if (!mUpdaterController.fallbackToFullDownload(downloadId)) {
+                mUpdaterController.markInstallationFailed(downloadId);
+            }
         } finally {
             clearPreparing(downloadId);
         }
@@ -528,16 +560,18 @@ class ABUpdateInstaller {
                 mUserPreferencesRepository.getAbPerfModeBlocking());
         applyPerformanceMode(perfMode);
 
-        String[] headers = buildPayloadHeaders(headerKeyValuePairs, perfMode,
-                !url.startsWith("file://"));
+        boolean streaming = !url.startsWith("file://");
+        String[] headers = buildPayloadHeaders(headerKeyValuePairs, perfMode, streaming);
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         if (update != null) {
             mUpdaterController.setUpdate(mDownloadId,
                     update.withStatus(UpdateStatus.INSTALLING));
         }
+        mIsStreaming = streaming;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
+                .putBoolean(PREF_INSTALLING_AB_STREAMING, streaming)
                 .apply();
         setInstallActive(true);
 
@@ -583,13 +617,14 @@ class ABUpdateInstaller {
             }
         }
 
-        String installingId = PreferenceManager.getDefaultSharedPreferences(mContext)
-                .getString(PREF_INSTALLING_AB_ID, null);
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(mContext);
+        String installingId = prefs.getString(PREF_INSTALLING_AB_ID, null);
         if (installingId == null) {
             // Update already finished and is waiting for reboot.
             return;
         }
         mDownloadId = installingId;
+        mIsStreaming = prefs.getBoolean(PREF_INSTALLING_AB_STREAMING, false);
 
         applyPerformanceMode(shouldEnablePerformanceMode(
                 mUserPreferencesRepository.getAbPerfModeBlocking()));
@@ -610,12 +645,14 @@ class ABUpdateInstaller {
     }
 
     private void installationDone(boolean needsReboot) {
+        mIsStreaming = false;
         setInstallActive(false);
         unbindEngine();
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(Constants.PREF_NEEDS_REBOOT_ID, id)
                 .remove(PREF_INSTALLING_AB_ID)
+                .remove(PREF_INSTALLING_AB_STREAMING)
                 .remove(PREF_INSTALLING_SUSPENDED_AB_ID)
                 .apply();
     }

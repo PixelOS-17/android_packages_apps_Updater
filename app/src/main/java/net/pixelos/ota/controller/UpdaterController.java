@@ -68,6 +68,7 @@ public class UpdaterController {
 
     private int mActiveDownloads = 0;
     private final Set<String> mVerifyingUpdates = ConcurrentHashMap.newKeySet();
+    private final Set<String> mStreamingFallbackIds = ConcurrentHashMap.newKeySet();
     private final ExecutorService mIoExecutor = Executors.newSingleThreadExecutor();
     private final ExecutorService mVerifyExecutor = Executors.newSingleThreadExecutor();
     private final CountDownLatch mInitializedLatch = new CountDownLatch(1);
@@ -476,7 +477,12 @@ public class UpdaterController {
             destination = Utils.appendSequentialNumber(destination);
             Log.d(TAG, "Changing name with " + destination.getName());
         }
-        entry.mUpdate = update.withFile(destination);
+        entry.mUpdate = update.toBuilder()
+                .setFile(destination)
+                .setInstallProgress(0)
+                .setVerifying(false)
+                .setFinalizing(false)
+                .build();
         DownloadClient downloadClient;
         try {
             downloadClient = new DownloadClient.Builder()
@@ -773,6 +779,30 @@ public class UpdaterController {
                 entry.mUpdate = update;
             }
         }
+    }
+
+    public boolean canStreamUpdate(Update update, boolean streamUpdatesEnabled) {
+        return !mStreamingFallbackIds.contains(update.getDownloadId())
+                && InstallUtils.canStreamUpdate(update, streamUpdatesEnabled);
+    }
+
+    synchronized boolean fallbackToFullDownload(String downloadId) {
+        if (isDownloading(downloadId) || isInstallingUpdate()) {
+            return false;
+        }
+        Update update = getUpdate(downloadId);
+        if (update == null || !update.isAvailableOnline() || update.getDownloadUrl() == null
+                || update.hasFullyDownloadedPackage() || getFullFallback(downloadId) != null) {
+            return false;
+        }
+        if (!((UpdaterApplication) mContext).getNetworkMonitor()
+                .getCurrentNetworkState().isOnline()) {
+            return false;
+        }
+        mStreamingFallbackIds.add(downloadId);
+        Log.w(TAG, "Streaming unavailable for " + downloadId + ", falling back to full download");
+        startDownload(downloadId);
+        return true;
     }
 
     public boolean isDownloading(String downloadId) {
