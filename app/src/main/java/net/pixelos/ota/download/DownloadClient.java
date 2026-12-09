@@ -4,6 +4,10 @@
  */
 package net.pixelos.ota.download;
 
+import android.content.Context;
+
+import okhttp3.OkHttpClient;
+
 import java.io.File;
 import java.io.IOException;
 
@@ -49,6 +53,8 @@ public interface DownloadClient {
     void cancel();
 
     final class Builder {
+        private OkHttpClient mHttpClient;
+        private Context mContext;
         private String mUrl;
         private File mDestination;
         private DownloadClient.DownloadCallback mCallback;
@@ -63,8 +69,18 @@ public interface DownloadClient {
             } else if (mCallback == null) {
                 throw new IllegalStateException("No download callback defined");
             }
-            return new HttpURLConnectionClient(mUrl, mDestination, mProgressListener, mCallback,
-                    mUseDuplicateLinks);
+            return new OkHttpDownloadClient(mHttpClient, mContext, mUrl, mDestination,
+                    mProgressListener, mCallback, mUseDuplicateLinks);
+        }
+
+        public Builder setHttpClient(OkHttpClient httpClient) {
+            mHttpClient = httpClient;
+            return this;
+        }
+
+        public Builder setContext(Context context) {
+            mContext = context;
+            return this;
         }
 
         public Builder setUrl(String url) {
