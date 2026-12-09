@@ -161,7 +161,7 @@ class ABUpdateInstaller {
                     mUpdaterController.notifyUpdateChange(downloadId);
                 }
             } else {
-                releaseWakeLock();
+                setInstallActive(false);
             }
         }
     };
@@ -227,6 +227,15 @@ class ABUpdateInstaller {
         if (mWakeLock.isHeld()) {
             mWakeLock.release();
         }
+    }
+
+    private void setInstallActive(boolean active) {
+        if (active) {
+            acquireWakeLock();
+        } else {
+            releaseWakeLock();
+        }
+        ((UpdaterApplication) mContext).getBatteryMonitor().setInstallActive(active);
     }
 
     private static boolean isDeadEngine(RuntimeException e) {
@@ -533,7 +542,7 @@ class ABUpdateInstaller {
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
                 .putString(PREF_INSTALLING_AB_ID, mDownloadId)
                 .apply();
-        acquireWakeLock();
+        setInstallActive(true);
 
         try {
             UpdateEngine engine = getBoundEngine();
@@ -589,7 +598,7 @@ class ABUpdateInstaller {
                 mUserPreferencesRepository.getAbPerfModeBlocking()));
         boolean suspended = isInstallingUpdateSuspended(mContext);
         if (!suspended) {
-            acquireWakeLock();
+            setInstallActive(true);
         }
 
         mHasSeenActiveStatus = true;
@@ -598,13 +607,13 @@ class ABUpdateInstaller {
         if (!bindEngine()) {
             Log.e(TAG, "Could not bind");
             if (!suspended) {
-                releaseWakeLock();
+                setInstallActive(false);
             }
         }
     }
 
     private void installationDone(boolean needsReboot) {
-        releaseWakeLock();
+        setInstallActive(false);
         unbindEngine();
         String id = needsReboot ? mDownloadId : null;
         PreferenceManager.getDefaultSharedPreferences(mContext).edit()
@@ -667,7 +676,7 @@ class ABUpdateInstaller {
             Log.w(TAG, "update_engine died during suspend", e);
             return;
         }
-        releaseWakeLock();
+        setInstallActive(false);
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         if (update != null) {
@@ -702,7 +711,7 @@ class ABUpdateInstaller {
             Log.w(TAG, "update_engine died during resume", e);
             return;
         }
-        acquireWakeLock();
+        setInstallActive(true);
 
         Update update = mUpdaterController.getUpdate(mDownloadId);
         if (update != null) {
