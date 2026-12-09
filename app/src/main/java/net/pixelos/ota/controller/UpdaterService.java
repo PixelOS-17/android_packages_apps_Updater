@@ -258,7 +258,7 @@ public class UpdaterService extends Service {
             mUpdaterController.notifyUpdateChange(downloadId);
             return;
         }
-        boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
+        boolean canStreamUpdate = mUpdaterController.canStreamUpdate(update,
                 mUserPreferencesRepository.getStreamUpdatesBlocking());
         if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
             Log.e(TAG, update.getDownloadId() + " is not verified");
