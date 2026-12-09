@@ -22,6 +22,10 @@ class UpdatesLocalDataSource(private val updateDao: UpdateDao) {
 
     fun removeUpdate(downloadId: String) = updateDao.delete(downloadId)
 
+    fun syncUpdates(toUpsert: List<Update>, toDeleteIds: List<String>) {
+        updateDao.syncUpdates(toUpsert.map(Update::toEntity), toDeleteIds)
+    }
+
     fun changeStatus(downloadId: String, status: UpdateStatus) =
         updateDao.changeStatus(downloadId, status.persistentStatus)
 }

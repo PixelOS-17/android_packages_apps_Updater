@@ -13,10 +13,13 @@ import android.util.Log
 import androidx.preference.PreferenceManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import net.pixelos.ota.data.source.local.UpdatesLocalDataSource
 import net.pixelos.ota.data.source.network.NetworkUpdate
+import net.pixelos.ota.data.source.network.NetworkUpdateFile
 import net.pixelos.ota.data.source.network.UpdatesNetworkDataSource
 import net.pixelos.ota.data.source.network.parsePackageFileRanges
 import net.pixelos.ota.data.source.network.toIncrementalUpdate
@@ -44,6 +47,8 @@ class UpdatesRepository(
     private val localDataSource: UpdatesLocalDataSource,
     private val userPreferencesRepository: UserPreferencesRepository,
 ) {
+    private val syncMutex = Mutex()
+
     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
 
     /**
@@ -55,13 +60,19 @@ class UpdatesRepository(
      * @throws IOException on network or HTTP errors.
      * @throws SerializationException if the response cannot be parsed.
      */
-    suspend fun fetchUpdates(): Long? {
-        if (!networkMonitor.currentNetworkState.isOnline) return null
+    suspend fun fetchUpdates(): Long? = syncMutex.withLock {
+        if (!networkMonitor.currentNetworkState.isOnline) return@withLock null
 
+        val inconclusiveIds = mutableSetOf<String>()
         val networkUpdates = withContext(Dispatchers.IO) {
             val network = networkDataSource.fetchUpdates()
                 .filter { filterUpdates(it.toUpdate()) }
-            val applicable = network.filter { isIncrementalApplicable(it) }
+            val applicable = network.filter { update ->
+                val delta = update.incremental?.firstOrNull() ?: return@filter false
+                val result = isIncrementalApplicable(delta)
+                if (result == null) inconclusiveIds.add(delta.sha256)
+                result == true
+            }
             persistIncrementalLinks(applicable)
             network.flatMap { update ->
                 val incremental = update.toIncrementalUpdate()
@@ -81,47 +92,45 @@ class UpdatesRepository(
         }
 
         withContext(Dispatchers.IO) {
-            // Merge local state into each network update and upsert into the DB.
-            // Room's observeUpdates() Flow will emit automatically if anything changed.
-            networkUpdates.forEach { networkUpdate ->
+            val toUpsert = networkUpdates.map { networkUpdate ->
                 val local = localUpdates[networkUpdate.downloadId]
-                val update = if (local != null && local.status.persistentStatus > 0) {
+                if (local != null && local.status.persistentStatus > 0) {
                     networkUpdate.copy(status = local.status, file = local.file)
                 } else {
                     networkUpdate
                 }
-                localDataSource.addUpdate(update)
             }
 
-            // Delete temp files and DB entries for updates no longer advertised by the server.
-            localUpdates.values.filter {
+            // A failed probe must not discard an existing partial or verified package.
+            val staleUpdates = localUpdates.values.filter {
                 it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
-                        it.downloadUrl != null
-            }.forEach {
-                it.file?.delete()
-                localDataSource.removeUpdate(it.downloadId)
+                        it.downloadUrl != null &&
+                        !(it.downloadId in inconclusiveIds && it.file != null)
             }
+            staleUpdates.forEach { it.file?.delete() }
+            localDataSource.syncUpdates(toUpsert, staleUpdates.map { it.downloadId })
         }
 
-        return System.currentTimeMillis()
+        System.currentTimeMillis()
     }
 
     /**
      * Removes stored updates that are not newer than the running build. Their packages are only
      * deleted when auto-delete is on.
      */
-    suspend fun pruneInstalledUpdates() {
-        if (DeviceInfoUtils.isDowngradingAllowed) return
+    suspend fun pruneInstalledUpdates() = syncMutex.withLock {
+        if (DeviceInfoUtils.isDowngradingAllowed) return@withLock
 
         val deletePackages = userPreferencesRepository.getAutoDelete()
         withContext(Dispatchers.IO) {
-            localDataSource.getUpdates()
+            val installed = localDataSource.getUpdates()
                 .filter { it.timestamp <= DeviceInfoUtils.buildDateTimestamp }
-                .forEach {
-                    Log.d(TAG, "${it.name} is already installed, removing")
-                    if (deletePackages) it.file?.delete()
-                    localDataSource.removeUpdate(it.downloadId)
-                }
+            if (installed.isEmpty()) return@withContext
+            installed.forEach {
+                Log.d(TAG, "${it.name} is already installed, removing")
+                if (deletePackages) it.file?.delete()
+            }
+            localDataSource.syncUpdates(emptyList(), installed.map { it.downloadId })
         }
     }
 
@@ -138,10 +147,9 @@ class UpdatesRepository(
 
     /**
      * Checks whether the incremental applies to the running build. Only results that can't change
-     * on this build are cached, so the others are retried.
+     * on this build are cached. A failed probe returns null so a later check can retry.
      */
-    private fun isIncrementalApplicable(update: NetworkUpdate): Boolean {
-        val delta = update.incremental?.firstOrNull() ?: return false
+    private fun isIncrementalApplicable(delta: NetworkUpdateFile): Boolean? {
         getCachedIncrementalResult(delta.sha256)?.let { applicable ->
             // Older versions cached A/B successes even though source partitions can change.
             if (!applicable || !DeviceInfoUtils.isABDevice) return applicable
@@ -169,7 +177,7 @@ class UpdatesRepository(
             }
 
             val range = ranges[Constants.AB_PAYLOAD_METADATA_PATH] ?: return false
-            val metadata = File(Utils.getDownloadPath(context), "${delta.sha256}.metadata")
+            val metadata = File.createTempFile("delta-", ".metadata", Utils.getDownloadPath(context))
             try {
                 metadata.writeBytes(fetcher.download(range.offset, range.size))
                 metadata.setReadable(true, false)
@@ -178,8 +186,8 @@ class UpdatesRepository(
                 metadata.delete()
             }
         } catch (e: Exception) {
-            Log.w(TAG, "${delta.filename} can't be applied to this build", e)
-            false
+            Log.w(TAG, "Could not check ${delta.filename}", e)
+            null
         }
     }
 
