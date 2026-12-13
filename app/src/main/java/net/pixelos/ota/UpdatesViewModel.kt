@@ -147,13 +147,13 @@ class UpdatesViewModel(
     }
 
     private fun loadChangelog() {
-        if (changelogJob?.isActive == true ||
-            _uiState.value.changelogState is ChangelogState.Loaded
-        ) {
+        if (changelogJob?.isActive == true) {
             return
         }
         changelogJob = viewModelScope.launch {
-            _uiState.update { it.copy(changelogState = ChangelogState.Loading) }
+            if (_uiState.value.changelogState !is ChangelogState.Loaded) {
+                _uiState.update { it.copy(changelogState = ChangelogState.Loading) }
+            }
             val state = try {
                 ChangelogState.Loaded(changelogRepository.fetchChangelog())
             } catch (e: Exception) {
