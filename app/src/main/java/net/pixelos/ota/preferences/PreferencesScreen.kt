@@ -190,6 +190,8 @@ private fun PreferencesContent(
             })
         }
     }
+
+    DeveloperOptions(repository)
 }
 
 private fun installRecoveryScriptExists() = File("/vendor/bin/install-recovery.sh").exists()
