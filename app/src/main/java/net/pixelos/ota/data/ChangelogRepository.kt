@@ -5,11 +5,8 @@
 
 package net.pixelos.ota.data
 
-import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import net.pixelos.ota.R
-import net.pixelos.ota.deviceinfo.DeviceInfoUtils
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -24,7 +21,7 @@ sealed interface ChangelogState {
 }
 
 class ChangelogRepository(
-    private val context: Context,
+    private val updateEndpointProvider: UpdateEndpointProvider,
     httpClient: OkHttpClient,
 ) {
     private val client = httpClient.newBuilder()
@@ -39,20 +36,10 @@ class ChangelogRepository(
     private var cachedMarkdown: String? = null
 
     suspend fun fetchChangelog(): String = withContext(Dispatchers.IO) {
-        val device = DeviceInfoUtils.device
-        val branch = DeviceInfoUtils.otaBranch
-        require(device.isNotBlank()) { "Missing ro.custom.device" }
-        require(branch.isNotBlank()) { "Missing net.pixelos.version" }
-
-        val key = "$branch/$device"
-        if (cachedKey == key) {
+        val url = updateEndpointProvider.changelogUrl()
+        if (cachedKey == url) {
             cachedMarkdown?.let { return@withContext it }
         }
-
-        val url = context.getString(R.string.changelog_url)
-            .replace("{branch}", branch)
-            .replace("{device}", device)
-        require(url.startsWith("https://")) { "Changelog URL must use HTTPS" }
 
         val request = Request.Builder()
             .url(url)
@@ -74,7 +61,7 @@ class ChangelogRepository(
             source.buffer.readByteArray().decodeToString().trim()
         }
 
-        cachedKey = key
+        cachedKey = url
         cachedMarkdown = markdown
         markdown
     }
